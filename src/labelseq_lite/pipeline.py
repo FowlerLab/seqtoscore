@@ -174,6 +174,34 @@ def _assemble_cell_barcode_table(
     return bc_df, rep_ids, channels, sample_qcs
 
 
+def _canonicalize_lut_variants(
+    registry: BarcodeRegistry,
+    library: str,
+    assay: str,
+    cfg: PipelineConfig,
+) -> pd.DataFrame | None:
+    """Build unique canonicalized variants table for a library's BC LUT (for recovery QC)."""
+    if library not in registry.library_maps:
+        return None
+    df = registry.library_maps[library]
+    offset = cfg.position_offsets.get(library, cfg.position_offsets.get(f"{library}:{assay}", 0))
+    rows = []
+    seen_vars: set[str] = set()
+    for raw_var in df["raw_variant"].unique():
+        cv = canonicalize_variant(raw_var, source="library", offset=offset, mode=cfg.identity_mode)
+        if cv.variant in seen_vars:
+            continue
+        seen_vars.add(cv.variant)
+        rows.append(
+            {
+                "variant": cv.variant,
+                "variant_category": cv.variant_category,
+                "position": cv.position,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def score_cell(
     library: str,
     assay: str,
@@ -184,6 +212,8 @@ def score_cell(
     cache_dir: Path,
     scores_root: Path,
     *,
+    map_path: Path | None = None,
+    library_build_qc: Path | None = None,
     skip_qc: bool = False,
     log_fn=print,
 ) -> dict[str, Any]:
@@ -369,9 +399,12 @@ def score_cell(
         "elapsed_sec": round(elapsed, 2),
     }
 
+    lut_variants_df = _canonicalize_lut_variants(registry, library, assay, cfg)
+
     summary = generate_cell_qc(
         out_dir / "qc",
         cell_name=cell_name,
+        library=library,
         variant_df=kept_df,
         excluded_df=excluded_df,
         barcode_df=bdf_out,
@@ -380,6 +413,10 @@ def score_cell(
         channels=channels,
         cell_summary=cell_meta,
         assigned_standards=assigned_std,
+        lut_variants_df=lut_variants_df,
+        map_path=map_path,
+        protein_length=prot_len,
+        library_build_qc=library_build_qc,
         skip_plots=skip_qc,
     )
     log_fn(
@@ -396,11 +433,14 @@ def run_scoring(
     cfg: PipelineConfig,
     workspace: Path,
     *,
+    map_paths_by_lib: dict[str, Path] | None = None,
+    cache_dir: Path | None = None,
+    library_build_qc: Path | None = None,
     skip_qc: bool = False,
     log_fn=print,
 ) -> list[dict[str, Any]]:
     """Run Stage 2 scoring for every (library, assay, condition) cell in the manifest."""
-    cache_dir = workspace / "counts"
+    eff_cache = cache_dir if cache_dir is not None else (workspace / "counts")
     scores_root = workspace / "scores"
     cells = _expand_cells(samples, registry)
     summaries: list[dict[str, Any]] = []
@@ -413,8 +453,10 @@ def run_scoring(
                 entries,
                 registry,
                 cfg,
-                cache_dir,
+                eff_cache,
                 scores_root,
+                map_path=(map_paths_by_lib or {}).get(lib),
+                library_build_qc=library_build_qc,
                 skip_qc=skip_qc,
                 log_fn=log_fn,
             )
@@ -431,6 +473,8 @@ def run_pipeline(
     workspace: Path,
     *,
     cpus: int = 1,
+    cache_dir: Path | None = None,
+    library_build_qc: Path | None = None,
     force_count: bool = False,
     max_reads: int | None = None,
     skip_qc: bool = False,
@@ -439,6 +483,10 @@ def run_pipeline(
     """Execute Stage 1 (cached counting) + Stage 2 (scoring & QC) end-to-end."""
     t0 = time.perf_counter()
     workspace.mkdir(parents=True, exist_ok=True)
+    eff_cache = cache_dir if cache_dir is not None else (workspace / "counts")
+    map_paths_by_lib = {
+        lib: p for lib, (_, p) in zip(registry.library_names, map_specs)
+    }
     log_fn(f"=== labelseq-lite: {len(samples)} FASTQ entries -> {workspace} ===")
     count_qcs = count_all_samples(
         samples,
@@ -446,14 +494,22 @@ def run_pipeline(
         map_specs,
         standards_path,
         cfg.extract,
-        workspace / "counts",
+        eff_cache,
         cpus=cpus,
         force=force_count,
         max_reads=max_reads,
         log_fn=log_fn,
     )
     cell_summaries = run_scoring(
-        samples, registry, cfg, workspace, skip_qc=skip_qc, log_fn=log_fn
+        samples,
+        registry,
+        cfg,
+        workspace,
+        map_paths_by_lib=map_paths_by_lib,
+        cache_dir=eff_cache,
+        library_build_qc=library_build_qc,
+        skip_qc=skip_qc,
+        log_fn=log_fn,
     )
     total_sec = round(time.perf_counter() - t0, 2)
     log_fn(f"=== Done ({len(cell_summaries)} cell(s)) in {total_sec:.1f}s ===")

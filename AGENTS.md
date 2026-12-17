@@ -83,28 +83,30 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run labelseq-lite score manifest.csv \
    - Standard-curve slopes & *R²* (if `standards.csv` supplied)
    - Gain correction triggers (if enabled)
 
-## 5. Workflow B: Agentic Execution on the UW Genome Sciences SGE Cluster (SSH + Duo 2FA)
+## 5. Workflow B: Agentic Manifest Interview & Cluster Execution (UW GS SGE)
 
-Do **not** run heavy FASTQ counting on a cluster login node, and **never** ask the user to paste passwords or Duo codes into chat. Use an SSH `ControlMaster` session authenticated once by the user:
+See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the full shared cluster layout (`raw_data/`, `reference_data/labelseq/`, `pipeline_outputs/LABELSEQ/<expt>/`), `pipeline_notes` conventions, and plain-language prompts for:
+- Starting a new experiment from `raw_data/Illumina/<run>` + `raw_data/PacBio/<run>`
+- Adding a new Illumina run to an existing experiment (`merge_mode=sum` or `separate_rep`)
+- Swapping in a new PacBio BC LUT (cache signature auto-invalidates cleanly)
 
-1. **User authenticates once in their own terminal** (with `~/.ssh/config` having `ControlMaster auto`, `ControlPath ~/.ssh/cm-%r@%h:%p`, `ControlPersist 12h`):
+### Cluster Rules (Strict)
+- **Never write outside the user's approved target directory** (keep `uv`, caches, repo, SGE logs, and `pipeline_outputs/` strictly inside approved paths; treat `raw_data/` as strictly read-only).
+- **Never run heavy counting/scoring on a login node** (`nexus3`). Use **SGE (`qsub`)** array jobs (with `--project` if needed, e.g. `-P shendure_bbi`) or an allocated `qlogin` compute node.
+- **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`).
+
+1. **User authenticates once in their own terminal** (`ssh -MNf gs`).
+2. **Agent reads `raw_data/` sample sheets read-only** and runs the concise manifest interview (confirming only genuine ambiguities: `merge_mode`, condition names, C-term MCP tag, `standards.csv` version, BC LUT path).
+3. **Agent writes `<expt>/manifest.csv` and runs `probe`** on one FASTQ pair to generate `<expt>/config.yaml`.
+4. **Agent generates and submits SGE array jobs for Stage 1 (`count`) + `-hold_jid` Stage 2 (`score`):**
    ```bash
-   ssh -MNf <gs-host>
+   ssh gs "cd <approved_dir> && \
+     uv run labelseq-lite sge-script <expt>/manifest.csv \
+       --map mylib=<bc_lut.csv.gz> --standards <standards_v1.csv> --config <expt>/config.yaml \
+       --workspace <expt> --output-dir <expt>/sge_jobs --project shendure_bbi && \
+     bash <expt>/sge_jobs/submit_all.sh"
    ```
-2. **Agent verifies the multiplexed socket** (`ssh -O check <gs-host>`) and runs fast metadata/probe commands on the login node:
-   ```bash
-   ssh <gs-host> "cd /net/fowler/vol1/shared/<project> && uv run labelseq-lite probe ..."
-   ```
-3. **Agent generates and submits SGE array jobs for Stage 1 (`count`) + `-hold_jid` Stage 2 (`score`):**
-   ```bash
-   ssh <gs-host> "cd /net/fowler/vol1/shared/<project> && \
-     uv run labelseq-lite sge-script manifest.csv \
-       --map mylib=map.csv.gz --standards standards.csv --config config.yaml \
-       --workspace work --output-dir sge_jobs && \
-     bash sge_jobs/submit_all.sh"
-   ```
-4. **Monitor with `qstat`**, then inspect `work/scores/<cell>/qc/summary.json` directly over SSH (or pull back only the compact `qc_report.html` and `variant_scores.tsv`).
-5. **Adding a new sequencing run later:** Append the new FASTQ rows to `manifest.csv` (`merge_mode=sum` to sum deeper sequencing of existing tubes, or `separate_rep` for an independent repeat) and re-submit. Stage 1 automatically skips already-cached FASTQs via fingerprint check; Stage 2 recomputes all scores fresh in seconds.
+5. **Monitor with `qstat`**, then inspect `<expt>/scores/<cell>/qc/summary.json` and `qc/qc_report.html` (which automatically copies and links the sibling `subassembly_lite` BC LUT QC report).
 
 ## 6. Critical Invariants
 

@@ -25,10 +25,12 @@ def write_sge_scripts(
     h_rt_score: str = "01:00:00",
     cpus_count: int = 1,
     job_prefix: str = "labelseq",
+    project: str | None = None,
 ) -> dict[str, Path]:
     """Write ready-to-submit SGE array job (Stage 1 count) + hold_jid job (Stage 2 score)."""
     output_dir.mkdir(parents=True, exist_ok=True)
     log_dir = workspace / "sge_logs"
+    proj_line = f"#$ -P {project}\n" if project else ""
 
     common_flags = []
     for m in map_args:
@@ -47,7 +49,7 @@ def write_sge_scripts(
         f"""#!/usr/bin/env bash
 #$ -S /bin/bash
 #$ -N {job_prefix}_count
-#$ -t 1-{n_samples}
+{proj_line}#$ -t 1-{n_samples}
 #$ -pe serial {cpus_count}
 #$ -l mfree={mem_count}
 #$ -l h_rt={h_rt_count}
@@ -71,7 +73,7 @@ uv run labelseq-lite count "{manifest_path}" \\
         f"""#!/usr/bin/env bash
 #$ -S /bin/bash
 #$ -N {job_prefix}_score
-#$ -pe serial 2
+{proj_line}#$ -pe serial 2
 #$ -l mfree={mem_score}
 #$ -l h_rt={h_rt_score}
 #$ -cwd

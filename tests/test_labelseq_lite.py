@@ -295,8 +295,12 @@ def test_end_to_end_pipeline_dual_scores_split_runs_and_multimap(tmp_path: Path)
             )
             bc_true_ratio[bc] = true_r
 
-    # Write maps & standards
-    map_a = tmp_path / "libA_map.csv.gz"
+    # Write maps & standards (plus a mock subassembly_lite sibling qc/report to verify bundling!)
+    map_a_dir = tmp_path / "libA_clustering"
+    (map_a_dir / "qc").mkdir(parents=True)
+    (map_a_dir / "qc" / "qc_report.html").write_text("<html><body>Mock BC LUT QC</body></html>")
+    (map_a_dir / "qc" / "summary.json").write_text(json.dumps({"total_reads": 100000}))
+    map_a = map_a_dir / "clusters_transl_softfilter.csv.gz"
     map_b = tmp_path / "libB_map.csv.gz"
     std_csv = tmp_path / "standards.csv"
     pd.DataFrame(rows_a, columns=["barcode", "aaChanges"]).to_csv(map_a, index=False)
@@ -420,6 +424,15 @@ def test_end_to_end_pipeline_dual_scores_split_runs_and_multimap(tmp_path: Path)
     assert summary["ev_threshold"]["applied"] is True
     assert summary["ev_threshold"]["threshold"] == pytest.approx(0.12, abs=0.03)
 
+    # Check whiteboard QC additions: BC LUT QC copied, LUT & theoretical recovery, depth stats
+    assert (cell_a / "qc" / "bc_lut_qc" / "libA_bc_lut_qc_report.html").exists()
+    assert summary["upstream_qc"]["bc_lut_qc"]["report_relpath"] == "bc_lut_qc/libA_bc_lut_qc_report.html"
+    assert summary["variant_recovery"]["lut_total_variants"] >= 9
+    assert summary["variant_recovery"]["lut_recovery"]["missense"]["scored"] == 1
+    assert summary["variant_recovery"]["theoretical_missense"]["protein_length"] >= 20
+    assert "Flag" in summary["depth_stats"]["per_barcode"]
+    assert "Flag" in summary["depth_stats"]["per_variant"]
+
     # Verify cache hit on second count_sample call
     logs: list[str] = []
     count_sample(samples[0], reg, cfg.extract, ws / "counts", log_fn=logs.append)
@@ -482,7 +495,9 @@ def test_import_pooling_sheet_and_sge_scripts(tmp_path: Path):
         map_args=["ret_sb2=ret.csv.gz"],
         standards_path=tmp_path / "standards.csv",
         n_samples=6,
+        project="shendure_bbi",
     )
     assert out_sge["count_script"].exists()
     assert "#$ -t 1-6" in out_sge["count_script"].read_text()
+    assert "#$ -P shendure_bbi" in out_sge["count_script"].read_text()
     assert "-hold_jid" in out_sge["submit_script"].read_text()

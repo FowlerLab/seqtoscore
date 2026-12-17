@@ -137,6 +137,8 @@ def cmd_count(
 @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path), default=None, help="Optional config.yaml.")
 @click.option("--data-dir", type=click.Path(path_type=Path), default=None, help="Base directory for relative FASTQ paths.")
 @click.option("--workspace", type=click.Path(path_type=Path), required=True, help="Workspace directory containing counts/.")
+@click.option("--cache-dir", type=click.Path(path_type=Path), default=None, help="Optional alternate Stage 1 count cache directory.")
+@click.option("--library-build-qc", type=click.Path(exists=True, path_type=Path), default=None, help="Optional future library-build QC report/folder to copy into qc/.")
 @click.option("--skip-qc", is_flag=True, help="Skip generating QC plots/HTML (still writes summary.json).")
 def cmd_score(
     manifest: Path,
@@ -145,6 +147,8 @@ def cmd_score(
     config_path: Path | None,
     data_dir: Path | None,
     workspace: Path,
+    cache_dir: Path | None,
+    library_build_qc: Path | None,
     skip_qc: bool,
 ) -> None:
     """Stage 2: Score all (library, assay, condition) cells from cached barcode counts."""
@@ -152,7 +156,18 @@ def cmd_score(
     specs, std_path = _resolve_maps_and_standards(map_args, standards, cfg)
     registry = load_registry(specs, standards_path=std_path)
     samples = load_manifest(manifest, data_dir=data_dir)
-    run_scoring(samples, registry, cfg, workspace, skip_qc=skip_qc, log_fn=click.echo)
+    map_paths_by_lib = {lib: p for lib, (_, p) in zip(registry.library_names, specs)}
+    run_scoring(
+        samples,
+        registry,
+        cfg,
+        workspace,
+        map_paths_by_lib=map_paths_by_lib,
+        cache_dir=cache_dir,
+        library_build_qc=library_build_qc,
+        skip_qc=skip_qc,
+        log_fn=click.echo,
+    )
 
 
 @main.command("run")
@@ -163,6 +178,8 @@ def cmd_score(
 @click.option("--data-dir", type=click.Path(path_type=Path), default=None, help="Base directory for relative FASTQ paths.")
 @click.option("--workspace", type=click.Path(path_type=Path), required=True, help="Output workspace directory.")
 @click.option("--cpus", type=int, default=1, show_default=True, help="Parallel worker processes for counting.")
+@click.option("--cache-dir", type=click.Path(path_type=Path), default=None, help="Optional alternate Stage 1 count cache directory.")
+@click.option("--library-build-qc", type=click.Path(exists=True, path_type=Path), default=None, help="Optional future library-build QC report/folder to copy into qc/.")
 @click.option("--force-count", is_flag=True, help="Ignore cached counts and re-count all FASTQs.")
 @click.option("--max-reads", type=int, default=None, help="Limit reads per FASTQ (smoke testing).")
 @click.option("--skip-qc", is_flag=True, help="Skip generating QC plots/HTML.")
@@ -174,6 +191,8 @@ def cmd_run(
     data_dir: Path | None,
     workspace: Path,
     cpus: int,
+    cache_dir: Path | None,
+    library_build_qc: Path | None,
     force_count: bool,
     max_reads: int | None,
     skip_qc: bool,
@@ -191,6 +210,8 @@ def cmd_run(
         cfg,
         workspace,
         cpus=cpus,
+        cache_dir=cache_dir,
+        library_build_qc=library_build_qc,
         force_count=force_count,
         max_reads=max_reads,
         skip_qc=skip_qc,
@@ -246,6 +267,7 @@ def cmd_import_sheet(
 @click.option("--h-rt-count", default="02:00:00", show_default=True)
 @click.option("--h-rt-score", default="01:00:00", show_default=True)
 @click.option("--job-prefix", default="labelseq", show_default=True)
+@click.option("--project", type=str, default=None, help="Optional SGE project flag (`#$ -P <project>`, e.g. shendure_bbi).")
 def cmd_sge_script(
     manifest: Path,
     map_args: tuple[str, ...],
@@ -259,6 +281,7 @@ def cmd_sge_script(
     h_rt_count: str,
     h_rt_score: str,
     job_prefix: str,
+    project: str | None,
 ) -> None:
     """Generate SGE array-job (count) + hold_jid (score) submission scripts."""
     samples = load_manifest(manifest, data_dir=data_dir)
@@ -276,6 +299,7 @@ def cmd_sge_script(
         h_rt_count=h_rt_count,
         h_rt_score=h_rt_score,
         job_prefix=job_prefix,
+        project=project,
     )
     for k, p in paths.items():
         click.echo(f"  {k}: {p}")

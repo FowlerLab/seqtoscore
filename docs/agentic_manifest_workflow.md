@@ -1,0 +1,60 @@
+# Agentic Experiment Manifest Workflow
+
+Because wet-lab sample naming inevitably varies across people and runs, `labelseq-lite` pairs a lightweight `pipeline_notes` column in the sequencing sample sheets with an **agentic interview workflow** that drafts, validates, and updates each experiment's `manifest.csv` and `config.yaml`.
+
+## Shared Cluster Directory Convention
+
+```text
+<SHARED_ROOT>/
+├── raw_data/                                  # Immutable per-instrument-run inputs (READ-ONLY)
+│   ├── PacBio/<run_id>/                       #   SampleSheet, raw reads, subassembly_lite BC LUT + qc/
+│   ├── Illumina/<run_id>/                     #   SampleSheet, demuxed unpaired FASTQs, demux QC
+│   └── Imaging/<run_id>/
+├── reference_data/
+│   └── labelseq/                              # Versioned reference files (e.g. standards_v1.csv)
+└── pipeline_outputs/
+    ├── LABELSEQ/<experiment_id>/              # One self-contained folder per experiment
+    │   ├── manifest.csv                       #   Generated & approved via agentic workflow
+    │   ├── config.yaml                        #   Probed extraction + scoring/calibration params
+    │   ├── counts/                            #   Stage 1 atomic per-FASTQ barcode count cache
+    │   ├── scores/<library>__<assay>__<cond>/ #   variant_scores.tsv, barcode_scores.tsv.gz, excluded_variants.tsv
+    │   │   └── qc/                            #   qc_report.html, summary.json, bc_lut_qc/
+    │   └── sge_jobs/                          #   Generated SGE array + hold_jid scripts & logs
+    ├── VISSEQ/<experiment_id>/
+    └── LibraryBuild/<library_id>/             # Reserved for future LibraryBuild QC
+```
+
+---
+
+## Example Prompts (Plain Language — No Manual Sample-Sheet Copy-Pasting!)
+
+Do **not** copy-paste rows from Google Sheets into chat; just give the agent the relevant `raw_data/` run path(s) and a short plain-language description. The agent reads the sample sheets directly.
+
+### 1. Start a new LABEL-seq experiment
+> *"Build a LABEL-seq experiment at `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` for RET SB1 abundance (untreated + HSP90i) using Illumina runs `raw_data/Illumina/261118` and `raw_data/Illumina/261217`, the PacBio BC LUT in `raw_data/PacBio/260910`, and `reference_data/labelseq/standards_v1.csv`. Draft the manifest and ask me to confirm anything ambiguous before running."*
+
+### 2. Add new sequencing data to an existing experiment
+> *"Add new sequencing data from `raw_data/Illumina/261222` to `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance`. The RET SB1 DMSO tubes were sequenced deeper so sum them with existing replicates, then re-run counting (cached) and re-score."*
+
+### 3. Re-run an existing experiment with a new PacBio BC LUT
+> *"Update `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` to use the new BC LUT from `raw_data/PacBio/261220` and re-run on SGE."*
+
+*(Because `labelseq-lite`'s Stage 1 count cache hashes the BC LUT fingerprint, switching maps automatically triggers a clean recount and fresh scoring with zero stale-cache risk.)*
+
+---
+
+## The Agentic Interview Protocol (Step-by-Step)
+
+When asked to create or update a LABEL-seq experiment manifest, the agent follows these 6 steps:
+
+1. **Read inputs (read-only):** Inspect the sample sheet CSV(s) and demuxed FASTQ listings in each named `raw_data/Illumina/<run>/`, locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `raw_data/PacBio/<run>/`, and check available versioned files in `reference_data/labelseq/`.
+2. **Parse & match:** Extract candidate LABEL-seq rows using `pipeline_notes` (if present) and sample-name heuristics, pairing every row to its exact R1/R2 FASTQ paths. Ignore unrelated projects on the same flowcell.
+3. **Present a concise draft table + targeted interview questions ONLY for genuine ambiguities:**
+   - Missing or mismatched channels/replicates (e.g., `Halo_3` absent on `261118`).
+   - Multi-run combining: confirm `merge_mode=sum` (re-sequenced same tubes deeper) vs. `separate_rep` (independent repeat).
+   - Condition label normalization (e.g., `HSp90` → `HSP90i`, `untreated` → `No_treatment` vs. `DMSO`).
+   - Library/construct flags: C-terminal MCP tag (`cterm_tagged_libraries`, which excludes truncating variants on abundance/interaction), `standards.csv` version, and whether to skip standard curve (e.g., BRAF activity).
+   - Pooled sub-libraries (`library="libA;libB"` or `"*"`).
+4. **Write `manifest.csv` & run `probe`:** Once approved, write `<expt>/manifest.csv`, run `labelseq-lite probe` on one FASTQ pair against the chosen BC LUT(s) + `standards.csv`, verify hit rate, orientation (`fwd`/`revcomp`), and R1/R2 overlap, and write `<expt>/config.yaml`.
+5. **Execute via SGE (or local/compute node):** Submit `labelseq-lite sge-script` (`01_count_array.sge` + `-hold_jid` `02_score.sge`) or run on an allocated `qlogin` compute node—never run heavy counting on a login node.
+6. **Report QC summary:** Inspect `<expt>/scores/<cell>/qc/summary.json` and report mapping rate, scored vs. excluded variants, LUT & theoretical recovery, replicate correlations, standard curve *R²*, and link to `qc/qc_report.html` (which also bundles the copied BC LUT QC report).

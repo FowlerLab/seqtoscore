@@ -1,4 +1,4 @@
-"""QC summaries, diagnostic plots (lazy matplotlib), and self-contained qc_report.html."""
+"""QC summaries, diagnostic plots (lazy matplotlib), BC LUT QC bundling, and qc_report.html."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import base64
 import html
 import io
 import json
+import shutil
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -46,10 +47,142 @@ def compute_replicate_correlations(
     return out
 
 
+def compute_variant_recovery(
+    variant_df: pd.DataFrame,
+    lut_variants_df: pd.DataFrame | None,
+    *,
+    protein_length: int | None = None,
+) -> dict[str, Any]:
+    """Compute both recovery metrics:
+      (a) Assay recovery of the BC LUT: scored variants / variants present in BC LUT (overall & by class)
+      (b) Theoretical protein completeness: scored single missense / (L * 19)
+    """
+    non_ctrl_scored = variant_df[~variant_df["variant_category"].isin(["standard", "negative_control"])]
+    scored_by_cat = non_ctrl_scored["variant_category"].value_counts().to_dict()
+
+    rec: dict[str, Any] = {
+        "scored_library_variants": int(len(non_ctrl_scored)),
+        "lut_recovery": {},
+        "theoretical_missense": {},
+    }
+
+    if lut_variants_df is not None and len(lut_variants_df):
+        lut_lib = lut_variants_df[
+            ~lut_variants_df["variant_category"].isin(["standard", "negative_control", "unknown"])
+        ]
+        lut_by_cat = lut_lib["variant_category"].value_counts().to_dict()
+        n_lut_tot = int(len(lut_lib))
+        rec["lut_total_variants"] = n_lut_tot
+        rec["lut_overall_fraction"] = (
+            round(len(non_ctrl_scored) / n_lut_tot, 4) if n_lut_tot > 0 else None
+        )
+        for cat in ["missense", "synonymous", "nonsense", "3nt deletion", "frameshift", "other", "WT"]:
+            n_lut = int(lut_by_cat.get(cat, 0))
+            n_sc = int(scored_by_cat.get(cat, 0))
+            if n_lut > 0 or n_sc > 0:
+                rec["lut_recovery"][cat] = {
+                    "scored": n_sc,
+                    "in_lut": n_lut,
+                    "fraction": round(n_sc / n_lut, 4) if n_lut > 0 else None,
+                }
+
+    # Theoretical single-AA missense completeness: scored missense / (L * 19)
+    inferred = False
+    eff_len = protein_length
+    if eff_len is None:
+        pos_sources = [non_ctrl_scored]
+        if lut_variants_df is not None and len(lut_variants_df):
+            pos_sources.append(lut_variants_df)
+        max_pos = 0
+        for src_df in pos_sources:
+            if "position" in src_df.columns and "variant_category" in src_df.columns:
+                sub = src_df[src_df["variant_category"].isin(["missense", "synonymous", "nonsense"])]
+                p = pd.to_numeric(sub["position"], errors="coerce").dropna()
+                if len(p):
+                    max_pos = max(max_pos, int(p.max()))
+        if max_pos > 0:
+            eff_len = max_pos
+            inferred = True
+
+    if eff_len is not None and eff_len > 0:
+        n_miss = int(scored_by_cat.get("missense", 0))
+        possible = int(eff_len * 19)
+        miss_pos_covered = int(
+            pd.to_numeric(
+                non_ctrl_scored.loc[non_ctrl_scored["variant_category"] == "missense", "position"],
+                errors="coerce",
+            )
+            .dropna()
+            .nunique()
+        )
+        rec["theoretical_missense"] = {
+            "protein_length": int(eff_len),
+            "length_source": "inferred_from_lut_max_pos" if inferred else "configured",
+            "scored_missense": n_miss,
+            "possible_missense_19xL": possible,
+            "fraction_of_theoretical": round(n_miss / possible, 4),
+            "positions_with_scored_missense": miss_pos_covered,
+            "fraction_positions_covered": round(miss_pos_covered / eff_len, 4),
+        }
+
+    return rec
+
+
+def bundle_upstream_qc(
+    qc_dir: Path,
+    *,
+    library: str,
+    map_path: Path | None = None,
+    library_build_qc: Path | None = None,
+) -> dict[str, Any]:
+    """Copy sibling subassembly_lite BC LUT QC report (and optional future library build QC)."""
+    bundled: dict[str, Any] = {"bc_lut_qc": None, "library_build_qc": None}
+
+    if map_path is not None:
+        # subassembly_lite writes qc/qc_report.html and qc/summary.json beside the map CSV
+        src_qc_dir = map_path.parent / "qc"
+        src_html = src_qc_dir / "qc_report.html"
+        src_json = src_qc_dir / "summary.json"
+        if src_html.exists() or src_json.exists():
+            dst_dir = qc_dir / "bc_lut_qc"
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            info: dict[str, Any] = {"source_dir": str(src_qc_dir)}
+            if src_html.exists():
+                dst_html = dst_dir / f"{library}_bc_lut_qc_report.html"
+                shutil.copy2(src_html, dst_html)
+                info["report_relpath"] = f"bc_lut_qc/{dst_html.name}"
+            if src_json.exists():
+                dst_json = dst_dir / f"{library}_bc_lut_summary.json"
+                shutil.copy2(src_json, dst_json)
+                info["summary_relpath"] = f"bc_lut_qc/{dst_json.name}"
+                try:
+                    info["summary"] = json.loads(src_json.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            bundled["bc_lut_qc"] = info
+
+    if library_build_qc is not None and library_build_qc.exists():
+        dst_dir = qc_dir / "library_build_qc"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        if library_build_qc.is_dir():
+            dst_sub = dst_dir / library_build_qc.name
+            if dst_sub.exists():
+                shutil.rmtree(dst_sub)
+            shutil.copytree(library_build_qc, dst_sub)
+            bundled["library_build_qc"] = {"source": str(library_build_qc), "relpath": f"library_build_qc/{library_build_qc.name}"}
+        else:
+            dst_file = dst_dir / library_build_qc.name
+            shutil.copy2(library_build_qc, dst_file)
+            bundled["library_build_qc"] = {"source": str(library_build_qc), "relpath": f"library_build_qc/{dst_file.name}"}
+
+    return bundled
+
+
 def generate_cell_qc(
     qc_dir: Path,
     *,
     cell_name: str,
+    library: str,
     variant_df: pd.DataFrame,
     excluded_df: pd.DataFrame,
     barcode_df: pd.DataFrame,
@@ -58,12 +191,21 @@ def generate_cell_qc(
     channels: list[str],
     cell_summary: dict[str, Any],
     assigned_standards: dict[str, float] | None = None,
+    lut_variants_df: pd.DataFrame | None = None,
+    map_path: Path | None = None,
+    protein_length: int | None = None,
+    library_build_qc: Path | None = None,
     skip_plots: bool = False,
 ) -> dict[str, Any]:
-    """Write qc/summary.json and self-contained qc/qc_report.html for a scored cell."""
+    """Write qc/summary.json, copy upstream BC LUT QC, and render self-contained qc_report.html."""
     qc_dir.mkdir(parents=True, exist_ok=True)
 
     rep_corrs = compute_replicate_correlations(variant_df, rep_ids, "wt_score")
+    recovery = compute_variant_recovery(variant_df, lut_variants_df, protein_length=protein_length)
+    upstream = bundle_upstream_qc(
+        qc_dir, library=library, map_path=map_path, library_build_qc=library_build_qc
+    )
+
     cat_counts = (
         variant_df["variant_category"].value_counts().to_dict()
         if len(variant_df) and "variant_category" in variant_df.columns
@@ -75,6 +217,30 @@ def generate_cell_qc(
         else {}
     )
 
+    # Depth summary statistics per BC and per variant
+    depth_stats: dict[str, Any] = {"per_barcode": {}, "per_variant": {}}
+    for ch in channels:
+        bc_cols = [f"raw_{ch}_{r}" for r in rep_ids if f"raw_{ch}_{r}" in barcode_df.columns]
+        if bc_cols and len(barcode_df):
+            vals = barcode_df[bc_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float).ravel()
+            vals = vals[np.isfinite(vals) & (vals > 0)]
+            if len(vals):
+                depth_stats["per_barcode"][ch] = {
+                    "median": float(np.median(vals)),
+                    "p25": float(np.percentile(vals, 25)),
+                    "p75": float(np.percentile(vals, 75)),
+                }
+        var_cols = [f"count_{ch}_{r}" for r in rep_ids if f"count_{ch}_{r}" in variant_df.columns]
+        if var_cols and len(variant_df):
+            vals = variant_df[var_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float).ravel()
+            vals = vals[np.isfinite(vals) & (vals > 0)]
+            if len(vals):
+                depth_stats["per_variant"][ch] = {
+                    "median": float(np.median(vals)),
+                    "p25": float(np.percentile(vals, 25)),
+                    "p75": float(np.percentile(vals, 75)),
+                }
+
     summary = {
         "cell": cell_name,
         "n_variants_scored": int(len(variant_df)),
@@ -82,7 +248,10 @@ def generate_cell_qc(
         "n_barcodes_total": int(len(barcode_df)),
         "variant_categories": {str(k): int(v) for k, v in cat_counts.items()},
         "exclusion_reasons": {str(k): int(v) for k, v in excl_counts.items()},
+        "variant_recovery": recovery,
+        "depth_stats": depth_stats,
         "replicate_correlations": rep_corrs,
+        "upstream_qc": upstream,
         "samples": sample_qcs,
         **cell_summary,
     }
@@ -101,7 +270,7 @@ def generate_cell_qc(
 
     # 1. Sample read & mapping funnel
     if sample_qcs:
-        fig, ax = plt.subplots(figsize=(max(6.5, 0.75 * len(sample_qcs) + 2.5), 4.0))
+        fig, ax = plt.subplots(figsize=(max(6.5, 0.75 * len(sample_qcs) + 2.5), 3.8))
         labels = [s["sample_id"] for s in sample_qcs]
         x = np.arange(len(labels))
         mapped = np.array([s.get("mapped_reads", 0) for s in sample_qcs], dtype=float) / 1e6
@@ -128,11 +297,14 @@ def generate_cell_qc(
         plots.append(("Read & Barcode Mapping Breakdown", _fig_to_b64(fig)))
         plt.close(fig)
 
-    # 2. Barcode count distributions per channel (rep 1 or all reps pooled)
+    # 2. Sequencing depth per barcode AND per variant
     if len(barcode_df) and channels and rep_ids:
-        fig, axes = plt.subplots(1, len(channels), figsize=(5.0 * len(channels), 3.6), squeeze=False)
+        fig, axes = plt.subplots(2, len(channels), figsize=(5.0 * len(channels), 6.2), squeeze=False)
+        min_c = cell_summary.get("min_count", 10)
+        all_vars_df = pd.concat([variant_df, excluded_df], ignore_index=True) if len(excluded_df) else variant_df
         for ci, ch in enumerate(channels):
-            ax = axes[0, ci]
+            # Row 0: per-barcode depth
+            ax_bc = axes[0, ci]
             for rep in rep_ids:
                 col = f"raw_{ch}_{rep}"
                 if col not in barcode_df.columns:
@@ -140,24 +312,123 @@ def generate_cell_qc(
                 vals = pd.to_numeric(barcode_df[col], errors="coerce").dropna()
                 vals = vals[vals > 0]
                 if len(vals):
-                    ax.hist(
+                    ax_bc.hist(
                         np.log10(vals.to_numpy(dtype=float)),
                         bins=40,
                         alpha=0.45,
                         label=f"rep {rep} (med={vals.median():.0f})",
                     )
-            min_c = cell_summary.get("min_count", 10)
             if min_c and min_c > 0:
-                ax.axvline(np.log10(min_c), color="#e53e3e", ls="--", lw=1.2, label=f"min_count={min_c}")
-            ax.set_xlabel("log10(barcode read count)")
-            ax.set_ylabel("Barcodes")
-            ax.set_title(f"Channel: {ch}")
-            ax.legend(frameon=False, fontsize=8)
+                ax_bc.axvline(np.log10(min_c), color="#e53e3e", ls="--", lw=1.2, label=f"min_count={min_c}")
+            ax_bc.set_xlabel("log10(reads per barcode)")
+            ax_bc.set_ylabel("Barcodes")
+            ax_bc.set_title(f"Depth per Barcode — {ch}")
+            ax_bc.legend(frameon=False, fontsize=8)
+
+            # Row 1: per-variant summed depth
+            ax_var = axes[1, ci]
+            for rep in rep_ids:
+                col = f"count_{ch}_{rep}"
+                if col not in all_vars_df.columns:
+                    continue
+                vals = pd.to_numeric(all_vars_df[col], errors="coerce").dropna()
+                vals = vals[vals > 0]
+                if len(vals):
+                    ax_var.hist(
+                        np.log10(vals.to_numpy(dtype=float)),
+                        bins=40,
+                        alpha=0.45,
+                        label=f"rep {rep} (med={vals.median():.0f})",
+                    )
+            ax_var.set_xlabel("log10(reads per variant)")
+            ax_var.set_ylabel("Variants")
+            ax_var.set_title(f"Depth per Variant — {ch}")
+            ax_var.legend(frameon=False, fontsize=8)
         fig.tight_layout()
-        plots.append(("Barcode Read Depth Distributions", _fig_to_b64(fig)))
+        plots.append(("Sequencing Depth per Barcode and per Variant", _fig_to_b64(fig)))
         plt.close(fig)
 
-    # 3. Replicate-vs-replicate scatter plots
+    # 3. Barcodes per variant (total observed vs. mean quantified)
+    all_vars_df = pd.concat([variant_df, excluded_df], ignore_index=True) if len(excluded_df) else variant_df
+    if len(all_vars_df) and "total_barcodes" in all_vars_df.columns:
+        fig, axes = plt.subplots(1, 2, figsize=(10.5, 3.8))
+        tot_bcs = pd.to_numeric(all_vars_df["total_barcodes"], errors="coerce").dropna()
+        tot_bcs = tot_bcs[tot_bcs > 0]
+        if len(tot_bcs):
+            cap = float(np.percentile(tot_bcs, 99))
+            axes[0].hist(np.clip(tot_bcs, 0, max(cap, 10)), bins=40, color="#3182ce", alpha=0.75)
+            axes[0].set_title(f"Total Barcodes per Variant (med={tot_bcs.median():.1f}, n={len(tot_bcs):,})")
+            axes[0].set_xlabel("Observed barcodes (clipped at p99)")
+            axes[0].set_ylabel("Variants")
+
+        q_bcs = pd.to_numeric(all_vars_df["mean_quant_barcodes"], errors="coerce").dropna()
+        if len(q_bcs):
+            cap_q = float(np.percentile(q_bcs, 99))
+            axes[1].hist(np.clip(q_bcs, 0, max(cap_q, 10)), bins=40, color="#38a169", alpha=0.75)
+            min_bc = cell_summary.get("min_mean_barcodes", 5.0)
+            axes[1].axvline(min_bc, color="#e53e3e", ls="--", lw=1.4, label=f"cutoff={min_bc}")
+            pct_pass = 100.0 * float((q_bcs >= min_bc).mean())
+            axes[1].set_title(f"Mean Quantified BCs per Variant ({pct_pass:.1f}% >= {min_bc})")
+            axes[1].set_xlabel("Mean quantified barcodes across replicates (clipped at p99)")
+            axes[1].set_ylabel("Variants")
+            axes[1].legend(frameon=False, fontsize=8.5)
+        fig.tight_layout()
+        plots.append(("Barcodes per Variant", _fig_to_b64(fig)))
+        plt.close(fig)
+
+    # 4. Fraction of variants recovered (BC LUT recovery by class + per-position missense coverage)
+    lut_rec = recovery.get("lut_recovery") or {}
+    theo = recovery.get("theoretical_missense") or {}
+    if lut_rec or theo:
+        n_pan = (1 if lut_rec else 0) + (1 if theo else 0)
+        fig, axes = plt.subplots(1, n_pan, figsize=(5.8 * n_pan, 3.8), squeeze=False)
+        pi = 0
+        if lut_rec:
+            ax = axes[0, pi]
+            pi += 1
+            cats = list(lut_rec.keys())
+            fracs = [100.0 * (lut_rec[c]["fraction"] or 0.0) for c in cats]
+            bars = ax.bar(np.arange(len(cats)), fracs, color="#2b6cb0", alpha=0.85)
+            ax.set_xticks(np.arange(len(cats)))
+            ax.set_xticklabels(cats, rotation=25, ha="right", fontsize=8.5)
+            ax.set_ylim(0, 112)
+            ax.set_ylabel("% of BC LUT recovered")
+            ax.set_title("Assay Recovery of BC LUT by Variant Class")
+            for b, c in zip(bars, cats):
+                ax.text(
+                    b.get_x() + b.get_width() / 2,
+                    b.get_height() + 2,
+                    f"{lut_rec[c]['scored']:,}/{lut_rec[c]['in_lut']:,}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.5,
+                )
+        if theo:
+            ax = axes[0, pi]
+            prot_l = theo["protein_length"]
+            miss = variant_df[variant_df["variant_category"] == "missense"]
+            pos_cnt = (
+                pd.to_numeric(miss["position"], errors="coerce")
+                .dropna()
+                .astype(int)
+                .value_counts()
+            )
+            cov = np.array([pos_cnt.get(p, 0) / 19.0 for p in range(1, prot_l + 1)], dtype=float)
+            xs = np.arange(1, prot_l + 1)
+            ax.fill_between(xs, 100.0 * cov, color="#38a169", alpha=0.55)
+            ax.plot(xs, 100.0 * cov, color="#276749", lw=0.8)
+            ax.set_ylim(0, 105)
+            ax.set_xlabel("Residue position")
+            ax.set_ylabel("% of 19 missense scored")
+            ax.set_title(
+                f"Theoretical Missense Coverage: {100 * theo['fraction_of_theoretical']:.1f}% "
+                f"({theo['scored_missense']:,}/{theo['possible_missense_19xL']:,}, L={prot_l})"
+            )
+        fig.tight_layout()
+        plots.append(("Fraction of Variants Recovered", _fig_to_b64(fig)))
+        plt.close(fig)
+
+    # 5. Replicate-vs-replicate scatter plots
     pairs = list(combinations(rep_ids, 2))
     if pairs and len(variant_df):
         fig, axes = plt.subplots(1, len(pairs), figsize=(4.2 * len(pairs), 3.8), squeeze=False)
@@ -186,10 +457,10 @@ def generate_cell_qc(
             ax.set_ylabel(f"WT score rep {r2}")
             ax.set_title(f"Rep {r1} vs Rep {r2}")
         fig.tight_layout()
-        plots.append(("Replicate Agreement (WT-Relative Score)", _fig_to_b64(fig)))
+        plots.append(("Replicate Correlation (WT-Relative Score)", _fig_to_b64(fig)))
         plt.close(fig)
 
-    # 4. Score distributions by variant category
+    # 6. Synonymous vs. Missense vs. Nonsense histogram (WT & Standardized score)
     if len(variant_df) and "wt_score_mean" in variant_df.columns:
         has_std = (
             "std_score_mean" in variant_df.columns
@@ -197,13 +468,12 @@ def generate_cell_qc(
         )
         n_panels = 2 if has_std else 1
         fig, axes = plt.subplots(1, n_panels, figsize=(6.0 * n_panels, 4.0), squeeze=False)
-        palette = {
-            "synonymous": "#38a169",
-            "missense": "#3182ce",
-            "nonsense": "#e53e3e",
-            "3nt deletion": "#d69e2e",
-            "frameshift": "#805ad5",
-        }
+        core_palette = [
+            ("synonymous", "#38a169"),
+            ("missense", "#3182ce"),
+            ("nonsense", "#e53e3e"),
+            ("3nt deletion", "#d69e2e"),
+        ]
         for p_idx, (col, title) in enumerate(
             [("wt_score_mean", "WT-Relative Score")]
             + ([("std_score_mean", "Standardized Score")] if has_std else [])
@@ -213,16 +483,16 @@ def generate_cell_qc(
             if len(all_v):
                 lo_x, hi_x = np.percentile(all_v, [0.5, 99.5])
                 bins = np.linspace(lo_x, max(hi_x, lo_x + 0.1), 45)
-                for cat, color in palette.items():
+                for cat, color in core_palette:
                     vals = variant_df.loc[variant_df["variant_category"] == cat, col].dropna()
-                    if len(vals) >= 3:
+                    if len(vals) >= 2:
                         ax.hist(
                             vals.to_numpy(dtype=float),
                             bins=bins,
                             density=True,
-                            alpha=0.42,
+                            alpha=0.45,
                             color=color,
-                            label=f"{cat} (n={len(vals):,})",
+                            label=f"{cat} (n={len(vals):,}, med={vals.median():.2f})",
                         )
                 ax.axvline(1.0, color="black", ls=":", lw=1.0, label="WT = 1.0")
                 cls_info = cell_summary.get("classification", {})
@@ -237,13 +507,13 @@ def generate_cell_qc(
                     )
             ax.set_xlabel(title)
             ax.set_ylabel("Density")
-            ax.set_title(f"{title} Distribution by Variant Category")
+            ax.set_title(f"Synonymous vs. Missense vs. Nonsense ({title})")
             ax.legend(frameon=False, fontsize=8)
         fig.tight_layout()
-        plots.append(("Variant Score Distributions", _fig_to_b64(fig)))
+        plots.append(("Synonymous vs. Missense vs. Nonsense Histogram", _fig_to_b64(fig)))
         plt.close(fig)
 
-    # 5. Standard curve fits (when applied)
+    # 7. Standard curve fits (when applied)
     std_meta = cell_summary.get("standard_curve", {})
     if std_meta.get("applied") and assigned_standards:
         std_rows = variant_df[variant_df["variant_category"] == "standard"].copy()
@@ -268,7 +538,7 @@ def generate_cell_qc(
         plots.append(("Standard Curve Calibration", _fig_to_b64(fig)))
         plt.close(fig)
 
-    # Assemble clean self-contained HTML report
+    # Assemble self-contained HTML report
     def _fmt_r(val: float | None) -> str:
         return "—" if val is None else f"{val:.4f}"
 
@@ -282,6 +552,31 @@ def generate_cell_qc(
         f"<tr><td>{html.escape(str(k))}</td><td>{int(v):,}</td></tr>"
         for k, v in cat_counts.items()
     )
+
+    upstream_links: list[str] = []
+    if upstream.get("bc_lut_qc") and upstream["bc_lut_qc"].get("report_relpath"):
+        rel = html.escape(upstream["bc_lut_qc"]["report_relpath"])
+        upstream_links.append(f"<li><strong>BC LUT QC Report (copied):</strong> <a href='{rel}'>{rel}</a></li>")
+    if upstream.get("library_build_qc"):
+        rel = html.escape(upstream["library_build_qc"]["relpath"])
+        upstream_links.append(f"<li><strong>Library Build QC (copied):</strong> <a href='{rel}'>{rel}</a></li>")
+    upstream_html = (
+        f"<h2>Upstream QC Reports</h2><ul>{''.join(upstream_links)}</ul>"
+        if upstream_links
+        else ""
+    )
+
+    lut_pct_str = (
+        f"{100.0 * recovery['lut_overall_fraction']:.1f}%"
+        if recovery.get("lut_overall_fraction") is not None
+        else "—"
+    )
+    theo_pct_str = (
+        f"{100.0 * theo['fraction_of_theoretical']:.1f}%"
+        if theo.get("fraction_of_theoretical") is not None
+        else "—"
+    )
+
     plot_html = "".join(
         f"<section><h2>{html.escape(title)}</h2>"
         f"<img src='data:image/png;base64,{b64}' style='max-width:100%;height:auto;border:1px solid #e2e8f0;border-radius:6px;'/>"
@@ -299,10 +594,10 @@ def generate_cell_qc(
          max-width: 1080px; margin: 24px auto; padding: 0 20px; color: #1a202c; line-height: 1.5; }}
   h1 {{ border-bottom: 2px solid #2b6cb0; padding-bottom: 8px; }}
   h2 {{ margin-top: 28px; color: #2d3748; font-size: 1.15rem; }}
-  .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 16px 0; }}
+  .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 16px 0; }}
   .card {{ background: #f7fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; }}
-  .card .k {{ font-size: 0.78rem; color: #718096; text-transform: uppercase; letter-spacing: 0.04em; }}
-  .card .v {{ font-size: 1.4rem; font-weight: 600; color: #1a202c; }}
+  .card .k {{ font-size: 0.76rem; color: #718096; text-transform: uppercase; letter-spacing: 0.04em; }}
+  .card .v {{ font-size: 1.35rem; font-weight: 600; color: #1a202c; }}
   table {{ border-collapse: collapse; width: 100%; max-width: 640px; margin: 10px 0 20px; font-size: 0.9rem; }}
   th, td {{ border: 1px solid #e2e8f0; padding: 6px 10px; text-align: left; }}
   th {{ background: #edf2f7; }}
@@ -312,11 +607,13 @@ def generate_cell_qc(
   <h1>labelseq-lite QC Report: {html.escape(cell_name)}</h1>
   <div class="cards">
     <div class="card"><div class="k">Scored Variants</div><div class="v">{len(variant_df):,}</div></div>
-    <div class="card"><div class="k">Excluded Variants</div><div class="v">{len(excluded_df):,}</div></div>
+    <div class="card"><div class="k">LUT Recovery</div><div class="v">{lut_pct_str}</div></div>
+    <div class="card"><div class="k">Theoretical Missense</div><div class="v">{theo_pct_str}</div></div>
     <div class="card"><div class="k">Total Barcodes</div><div class="v">{len(barcode_df):,}</div></div>
     <div class="card"><div class="k">Replicates</div><div class="v">{len(rep_ids)}</div></div>
     <div class="card"><div class="k">Standard Curve</div><div class="v">{'Applied' if std_meta.get('applied') else 'Not applied'}</div></div>
   </div>
+  {upstream_html}
   <h2>Replicate Correlations</h2>
   <table><thead><tr><th>Pair</th><th>Shared Variants</th><th>Pearson r</th><th>Spearman ρ</th></tr></thead>
   <tbody>{corr_rows or '<tr><td colspan="4">Single replicate</td></tr>'}</tbody></table>

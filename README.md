@@ -67,6 +67,8 @@ bash sge_jobs/submit_all.sh
 ## Documentation
 
 - **[User Guide & CLI Reference](docs/usage.md)** — `manifest.csv`, `standards.csv`, `config.yaml`, output column schemas, and `import-sheet`.
+- **[`pipeline_notes` Spec](docs/pipeline_notes_spec.md)** — Shared sample-sheet annotation conventions across LABEL-seq, VISSEQ/FACS, selection/gDNA, and LibraryBuild.
+- **[Agentic Manifest Workflow](docs/agentic_manifest_workflow.md)** — Cluster directory layout (`raw_data/`, `reference_data/labelseq/`, `pipeline_outputs/`), plain-language prompts, and interactive manifest interview protocol.
 - **[Architecture & Algorithms](docs/architecture.md)** — Two-stage caching, paired-end Q-score consensus, canonical variant identity, and pluggable scorer/error-model extension points.
 - **[AI Agent Guide (`AGENTS.md`)](AGENTS.md)** — Local and SGE cluster (SSH `ControlMaster` + Duo 2FA) playbooks for coding agents.
 
