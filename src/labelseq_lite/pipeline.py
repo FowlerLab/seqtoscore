@@ -1,0 +1,467 @@
+"""End-to-end orchestration for Stage 1 (count cache) and Stage 2 (scoring & QC)."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from isal import igzip
+
+from labelseq_lite.config import PipelineConfig, SampleEntry, sanitize_key
+from labelseq_lite.count import count_all_samples, count_paths
+from labelseq_lite.identity import canonicalize_variant
+from labelseq_lite.maps import BarcodeRegistry
+from labelseq_lite.qc import generate_cell_qc
+from labelseq_lite.scoring.calibration import (
+    apply_gain_correction,
+    apply_standard_curve,
+    classify_variants,
+    compute_ev_threshold,
+    split_unscorable_variants,
+)
+from labelseq_lite.scoring.error_models import get_error_model
+from labelseq_lite.scoring.scorers import get_scorer
+
+
+def _read_cached_counts(counts_path: Path) -> pd.DataFrame:
+    with igzip.open(counts_path, "rt", encoding="utf-8") as fh:
+        return pd.read_csv(
+            fh,
+            sep="\t",
+            dtype={
+                "barcode": str,
+                "library": str,
+                "source": str,
+                "raw_variant": str,
+                "collision": int,
+                "count": int,
+            },
+            keep_default_na=False,
+        )
+
+
+def _expand_cells(
+    samples: list[SampleEntry],
+    registry: BarcodeRegistry,
+) -> dict[tuple[str, str, str], list[SampleEntry]]:
+    """Group manifest entries by (library, assay, condition), expanding pooled FASTQs."""
+    cells: dict[tuple[str, str, str], list[SampleEntry]] = defaultdict(list)
+    all_libs = registry.library_names
+    for s in samples:
+        targets = all_libs if "*" in s.target_libraries else s.target_libraries
+        for lib in targets:
+            cells[(lib, s.assay, s.condition)].append(s)
+    return dict(cells)
+
+
+def _assemble_cell_barcode_table(
+    library: str,
+    assay: str,
+    entries: list[SampleEntry],
+    cfg: PipelineConfig,
+    cache_dir: Path,
+) -> tuple[pd.DataFrame, list[int], list[str], list[dict[str, Any]]]:
+    """Combine cached per-sample counts into one wide barcode table for a cell.
+
+    Handles:
+      - `merge_mode == "sum"`: sums raw barcode counts across runs for the same (replicate, channel)
+      - `merge_mode == "separate_rep"`: promotes additional runs to new replicate indices
+    """
+    assay_cfg = cfg.get_assay_config(assay)
+
+    # Assign effective replicate IDs per entry
+    # If merge_mode == "separate_rep", distinct run_ids for the same replicate get distinct rep IDs
+    base_reps = sorted({e.replicate for e in entries})
+    sep_map: dict[tuple[int, str], int] = {}
+    next_rep = (max(base_reps) + 1) if base_reps else 1
+
+    # Track first run_id seen per replicate
+    first_run_per_rep: dict[int, str] = {}
+    for e in sorted(entries, key=lambda x: (x.replicate, x.run_id)):
+        if e.replicate not in first_run_per_rep:
+            first_run_per_rep[e.replicate] = e.run_id
+
+    slot_entries: dict[tuple[int, str], list[SampleEntry]] = defaultdict(list)
+    for e in entries:
+        ch = assay_cfg.resolve_channel(e.channel)
+        if e.merge_mode == "separate_rep" and e.run_id != first_run_per_rep[e.replicate]:
+            key = (e.replicate, e.run_id)
+            if key not in sep_map:
+                sep_map[key] = next_rep
+                next_rep += 1
+            eff_rep = sep_map[key]
+        else:
+            eff_rep = e.replicate
+        slot_entries[(eff_rep, ch)].append(e)
+
+    rep_ids = sorted({rep for rep, _ in slot_entries})
+    channels = [assay_cfg.numerator, assay_cfg.denominator]
+
+    # Accumulate raw counts per (barcode, source, raw_variant, collision) across slots
+    bc_meta: dict[str, tuple[str, str, bool]] = {}
+    slot_counts: dict[tuple[int, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    sample_qcs: list[dict[str, Any]] = []
+    seen_qc_ids: set[str] = set()
+
+    for (rep, ch), group in sorted(slot_entries.items()):
+        for e in group:
+            c_path, q_path = count_paths(cache_dir, e.sample_id)
+            if not c_path.exists():
+                raise FileNotFoundError(
+                    f"Cached count file missing for {e.sample_id}: {c_path}. Run `labelseq-lite count` first."
+                )
+            if e.sample_id not in seen_qc_ids and q_path.exists():
+                sample_qcs.append(json.loads(q_path.read_text(encoding="utf-8")))
+                seen_qc_ids.add(e.sample_id)
+
+            df = _read_cached_counts(c_path)
+            sub = df[(df["library"] == library) | (df["library"] == "__standards__")]
+            slot_dict = slot_counts[(rep, ch)]
+            for bc, src, raw_var, coll, cnt in zip(
+                sub["barcode"], sub["source"], sub["raw_variant"], sub["collision"], sub["count"]
+            ):
+                slot_dict[bc] += int(cnt)
+                if bc not in bc_meta:
+                    bc_meta[bc] = (src, raw_var, bool(coll))
+                else:
+                    p_src, p_var, p_coll = bc_meta[bc]
+                    if p_var != raw_var:
+                        bc_meta[bc] = (p_src, p_var, True)
+                    elif coll and not p_coll:
+                        bc_meta[bc] = (p_src, p_var, True)
+
+    all_bcs = sorted(bc_meta.keys())
+    if not all_bcs:
+        raise ValueError(f"No mapped barcodes found for cell ({library}, {assay})")
+
+    # Canonicalize unique (source, raw_variant) pairs once via lookup cache
+    offset = cfg.position_offsets.get(library, cfg.position_offsets.get(f"{library}:{assay}", 0))
+    id_cache: dict[tuple[str, str], Any] = {}
+    records: list[dict[str, Any]] = []
+    for bc in all_bcs:
+        src, raw_var, coll = bc_meta[bc]
+        ckey = (src, raw_var)
+        cv = id_cache.get(ckey)
+        if cv is None:
+            cv = canonicalize_variant(
+                raw_var, source=src, offset=offset, mode=cfg.identity_mode
+            )
+            id_cache[ckey] = cv
+        rec: dict[str, Any] = {
+            "barcode": bc,
+            "raw_variant": raw_var,
+            "source": src,
+            "collision": coll,
+            "variant": cv.variant,
+            "hgvs_p": cv.hgvs_p,
+            "mutation_type": cv.mutation_type,
+            "variant_category": cv.variant_category,
+            "wt_aa": cv.wt_aa,
+            "mut_aa": cv.mut_aa,
+            "position": cv.position,
+        }
+        for rep in rep_ids:
+            for ch in channels:
+                rec[f"raw_{ch}_{rep}"] = slot_counts[(rep, ch)].get(bc, 0)
+        records.append(rec)
+
+    bc_df = pd.DataFrame(records)
+    return bc_df, rep_ids, channels, sample_qcs
+
+
+def score_cell(
+    library: str,
+    assay: str,
+    condition: str,
+    entries: list[SampleEntry],
+    registry: BarcodeRegistry,
+    cfg: PipelineConfig,
+    cache_dir: Path,
+    scores_root: Path,
+    *,
+    skip_qc: bool = False,
+    log_fn=print,
+) -> dict[str, Any]:
+    """Score one (library, assay, condition) cell from cached Stage 1 barcode counts."""
+    t0 = time.perf_counter()
+    cell_name = sanitize_key(f"{library}__{assay}__{condition}")
+    out_dir = scores_root / cell_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    assay_cfg = cfg.get_assay_config(assay)
+    bc_df, rep_ids, channels, sample_qcs = _assemble_cell_barcode_table(
+        library, assay, entries, cfg, cache_dir
+    )
+
+    # 1. Core scoring (pluggable Scorer)
+    scorer = get_scorer(assay_cfg.scorer)
+    score_res = scorer.score(bc_df, assay_cfg, cfg.filters, rep_ids)
+    vdf = score_res.variant_df
+    bdf = score_res.barcode_df
+
+    # 2. Optional replicate gain correction (before error model & standard curve)
+    vdf, gain_log, gain_maps = apply_gain_correction(
+        vdf, rep_ids, cfg.calibration, min_mean_barcodes=cfg.filters.min_mean_barcodes
+    )
+    any_gain_corrected = any(fn is not None for fn in gain_maps.values())
+
+    # 3. First-class WT-relative score track + CI (pluggable ErrorModel)
+    err_model = get_error_model(cfg.error.model)
+    wt_cols = [f"wt_score_{r}" for r in rep_ids]
+    wt_err = err_model.compute(
+        vdf,
+        wt_cols,
+        prefix="wt_score",
+        alpha=cfg.error.alpha,
+        barcode_df=bdf,
+        barcode_score_cols=wt_cols,
+    )
+    vdf = pd.concat([vdf, wt_err], axis=1)
+
+    # 4. First-class Standardized score track + CI (using standards.csv assigned values)
+    assigned_std = registry.standards_assigned.get(assay.lower(), {})
+    skip_std = cfg.should_skip_standard_curve(library, assay)
+    vdf, std_meta = apply_standard_curve(
+        vdf, rep_ids, assigned_std, cfg.calibration, skip=skip_std
+    )
+    std_cols = [f"std_score_{r}" for r in rep_ids]
+    std_err = err_model.compute(
+        vdf,
+        std_cols,
+        prefix="std_score",
+        alpha=cfg.error.alpha,
+        barcode_df=bdf,
+    )
+    vdf = pd.concat([vdf, std_err], axis=1)
+
+    # 5. Auditable filtering: barcode cutoff, C-term truncation, construct junction, unknown
+    exclude_trunc = (
+        assay_cfg.exclude_truncating
+        or (cfg.is_cterm_tagged(library) and assay.lower() in ("abundance", "interaction"))
+    )
+    prot_len = cfg.protein_lengths.get(library)
+    kept_df, excluded_df = split_unscorable_variants(
+        vdf,
+        min_mean_barcodes=cfg.filters.min_mean_barcodes,
+        exempt_standards=cfg.filters.exempt_standards_from_bc_cutoff,
+        exclude_truncating=exclude_trunc,
+        protein_length=prot_len,
+    )
+
+    # 6. Synonymous-based classification (on both WT score and Standardized score if fitted)
+    kept_df = kept_df.copy()
+    kept_df["classification"], cls_meta = classify_variants(
+        kept_df, "wt_score_mean", cfg.calibration
+    )
+    if std_meta.get("applied"):
+        kept_df["std_classification"], std_cls_meta = classify_variants(
+            kept_df, "std_score_mean", cfg.calibration
+        )
+    else:
+        kept_df["std_classification"] = pd.NA
+        std_cls_meta = {"applied": False}
+
+    # 7. Optional empty-vector / negative-control bootstrap threshold
+    ev_meta = compute_ev_threshold(bdf, rep_ids, gain_maps, cfg.calibration)
+
+    # Attach cell identity columns and enforce clean deterministic column ordering
+    for target_df in (kept_df, excluded_df):
+        target_df.insert(0, "condition", condition)
+        target_df.insert(0, "assay", assay)
+        target_df.insert(0, "library", library)
+
+    id_cols = [
+        "library", "assay", "condition", "variant", "hgvs_p", "mutation_type",
+        "variant_category", "wt_aa", "mut_aa", "position",
+    ]
+    support_cols = (
+        ["total_barcodes", "mean_quant_barcodes"]
+        + [f"quant_barcodes_rep_{r}" for r in rep_ids]
+        + ["variant_frequency"]
+    )
+    count_freq_cols = [
+        col
+        for ch in channels
+        for r in rep_ids
+        for col in (f"count_{ch}_{r}",)
+    ] + [
+        col
+        for ch in channels
+        for r in rep_ids
+        for col in (f"freq_{ch}_{r}",)
+    ]
+    ratio_cols = [f"ratio_{r}" for r in rep_ids] + ["ratio_mean"]
+    raw_wt_cols = [f"raw_wt_score_{r}" for r in rep_ids] if any_gain_corrected else []
+    wt_track_cols = (
+        [f"wt_score_{r}" for r in rep_ids]
+        + ["wt_score_mean", "wt_score_sd", "wt_score_se", "wt_score_ci_low", "wt_score_ci_high", "wt_score_n_reps"]
+    )
+    std_track_cols = (
+        [f"std_score_{r}" for r in rep_ids]
+        + ["std_score_mean", "std_score_sd", "std_score_se", "std_score_ci_low", "std_score_ci_high", "std_score_n_reps"]
+    )
+    cls_cols = ["classification", "std_classification"]
+
+    ordered_cols = [
+        c
+        for c in (
+            id_cols + support_cols + count_freq_cols + ratio_cols + raw_wt_cols
+            + wt_track_cols + std_track_cols + cls_cols
+        )
+        if c in kept_df.columns
+    ]
+    kept_df = kept_df[ordered_cols].sort_values(
+        ["position", "variant"], na_position="last"
+    ).reset_index(drop=True)
+    if "position" in kept_df.columns:
+        kept_df["position"] = pd.to_numeric(kept_df["position"], errors="coerce").astype("Int64")
+    if "position" in excluded_df.columns:
+        excluded_df["position"] = pd.to_numeric(excluded_df["position"], errors="coerce").astype("Int64")
+
+    # Write outputs
+    kept_df.to_csv(out_dir / "variant_scores.tsv", sep="\t", index=False)
+
+    if len(excluded_df):
+        excl_cols = [c for c in ordered_cols if c in excluded_df.columns] + ["exclusion_reason"]
+        excluded_df[excl_cols].to_csv(out_dir / "excluded_variants.tsv", sep="\t", index=False)
+
+    # Mark which barcodes belong to scored variants and write full barcode audit table
+    scored_set = set(kept_df["variant"])
+    excl_reason_map = (
+        dict(zip(excluded_df["variant"], excluded_df["exclusion_reason"]))
+        if len(excluded_df)
+        else {}
+    )
+    bdf_out = bdf.copy()
+    bdf_out.insert(0, "condition", condition)
+    bdf_out.insert(0, "assay", assay)
+    bdf_out.insert(0, "library", library)
+    bdf_out["variant_in_score_table"] = bdf_out["variant"].isin(scored_set)
+    bdf_out["variant_exclusion_reason"] = (
+        bdf_out["variant"].map(excl_reason_map).astype("object").fillna("")
+    )
+    with igzip.open(out_dir / "barcode_scores.tsv.gz", "wt", encoding="utf-8", compresslevel=3) as fh:
+        bdf_out.to_csv(fh, sep="\t", index=False)
+
+    elapsed = time.perf_counter() - t0
+    cell_meta = {
+        "library": library,
+        "assay": assay,
+        "condition": condition,
+        "rep_ids": rep_ids,
+        "channels": channels,
+        "min_count": cfg.filters.min_count,
+        "min_mean_barcodes": cfg.filters.min_mean_barcodes,
+        "scorer_metadata": score_res.metadata,
+        "error_model": cfg.error.model,
+        "ci_alpha": cfg.error.alpha,
+        "gain_correction": gain_log,
+        "any_gain_corrected": any_gain_corrected,
+        "standard_curve": std_meta,
+        "classification": cls_meta,
+        "std_classification": std_cls_meta,
+        "ev_threshold": ev_meta,
+        "elapsed_sec": round(elapsed, 2),
+    }
+
+    summary = generate_cell_qc(
+        out_dir / "qc",
+        cell_name=cell_name,
+        variant_df=kept_df,
+        excluded_df=excluded_df,
+        barcode_df=bdf_out,
+        sample_qcs=sample_qcs,
+        rep_ids=rep_ids,
+        channels=channels,
+        cell_summary=cell_meta,
+        assigned_standards=assigned_std,
+        skip_plots=skip_qc,
+    )
+    log_fn(
+        f"  [scored] {cell_name}: {len(kept_df):,} variants scored "
+        f"({len(excluded_df):,} excluded, std_curve={'yes' if std_meta.get('applied') else 'no'}) "
+        f"in {elapsed:.2f}s"
+    )
+    return summary
+
+
+def run_scoring(
+    samples: list[SampleEntry],
+    registry: BarcodeRegistry,
+    cfg: PipelineConfig,
+    workspace: Path,
+    *,
+    skip_qc: bool = False,
+    log_fn=print,
+) -> list[dict[str, Any]]:
+    """Run Stage 2 scoring for every (library, assay, condition) cell in the manifest."""
+    cache_dir = workspace / "counts"
+    scores_root = workspace / "scores"
+    cells = _expand_cells(samples, registry)
+    summaries: list[dict[str, Any]] = []
+    for (lib, assay, cond), entries in sorted(cells.items()):
+        summaries.append(
+            score_cell(
+                lib,
+                assay,
+                cond,
+                entries,
+                registry,
+                cfg,
+                cache_dir,
+                scores_root,
+                skip_qc=skip_qc,
+                log_fn=log_fn,
+            )
+        )
+    return summaries
+
+
+def run_pipeline(
+    samples: list[SampleEntry],
+    registry: BarcodeRegistry,
+    map_specs: list[tuple[str | None, Path]],
+    standards_path: Path | None,
+    cfg: PipelineConfig,
+    workspace: Path,
+    *,
+    cpus: int = 1,
+    force_count: bool = False,
+    max_reads: int | None = None,
+    skip_qc: bool = False,
+    log_fn=print,
+) -> dict[str, Any]:
+    """Execute Stage 1 (cached counting) + Stage 2 (scoring & QC) end-to-end."""
+    t0 = time.perf_counter()
+    workspace.mkdir(parents=True, exist_ok=True)
+    log_fn(f"=== labelseq-lite: {len(samples)} FASTQ entries -> {workspace} ===")
+    count_qcs = count_all_samples(
+        samples,
+        registry,
+        map_specs,
+        standards_path,
+        cfg.extract,
+        workspace / "counts",
+        cpus=cpus,
+        force=force_count,
+        max_reads=max_reads,
+        log_fn=log_fn,
+    )
+    cell_summaries = run_scoring(
+        samples, registry, cfg, workspace, skip_qc=skip_qc, log_fn=log_fn
+    )
+    total_sec = round(time.perf_counter() - t0, 2)
+    log_fn(f"=== Done ({len(cell_summaries)} cell(s)) in {total_sec:.1f}s ===")
+    return {
+        "workspace": str(workspace),
+        "n_samples": len(samples),
+        "n_cells": len(cell_summaries),
+        "elapsed_sec": total_sec,
+        "counts": count_qcs,
+        "cells": cell_summaries,
+    }

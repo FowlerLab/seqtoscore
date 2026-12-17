@@ -1,0 +1,237 @@
+"""SGE cluster script generator and messy lab pooling-sheet importer."""
+
+from __future__ import annotations
+
+import csv
+import re
+from pathlib import Path
+
+from labelseq_lite.config import SampleEntry, sanitize_key
+
+
+def write_sge_scripts(
+    *,
+    manifest_path: Path,
+    workspace: Path,
+    output_dir: Path,
+    map_args: list[str],
+    standards_path: Path | None = None,
+    config_path: Path | None = None,
+    data_dir: Path | None = None,
+    n_samples: int,
+    mem_count: str = "8G",
+    mem_score: str = "16G",
+    h_rt_count: str = "02:00:00",
+    h_rt_score: str = "01:00:00",
+    cpus_count: int = 1,
+    job_prefix: str = "labelseq",
+) -> dict[str, Path]:
+    """Write ready-to-submit SGE array job (Stage 1 count) + hold_jid job (Stage 2 score)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = workspace / "sge_logs"
+
+    common_flags = []
+    for m in map_args:
+        common_flags.append(f"--map {m}")
+    if standards_path is not None:
+        common_flags.append(f"--standards {standards_path}")
+    if config_path is not None:
+        common_flags.append(f"--config {config_path}")
+    if data_dir is not None:
+        common_flags.append(f"--data-dir {data_dir}")
+    common_flags.append(f"--workspace {workspace}")
+    flags_str = " \\\n  ".join(common_flags)
+
+    count_script = output_dir / "01_count_array.sge"
+    count_script.write_text(
+        f"""#!/usr/bin/env bash
+#$ -S /bin/bash
+#$ -N {job_prefix}_count
+#$ -t 1-{n_samples}
+#$ -pe serial {cpus_count}
+#$ -l mfree={mem_count}
+#$ -l h_rt={h_rt_count}
+#$ -cwd
+#$ -j y
+#$ -o {log_dir}/count.$JOB_ID.$TASK_ID.log
+
+set -euo pipefail
+mkdir -p "{log_dir}"
+
+uv run labelseq-lite count "{manifest_path}" \\
+  --sample-index "$SGE_TASK_ID" \\
+  --cpus {cpus_count} \\
+  {flags_str}
+""",
+        encoding="utf-8",
+    )
+
+    score_script = output_dir / "02_score.sge"
+    score_script.write_text(
+        f"""#!/usr/bin/env bash
+#$ -S /bin/bash
+#$ -N {job_prefix}_score
+#$ -pe serial 2
+#$ -l mfree={mem_score}
+#$ -l h_rt={h_rt_score}
+#$ -cwd
+#$ -j y
+#$ -o {log_dir}/score.$JOB_ID.log
+
+set -euo pipefail
+mkdir -p "{log_dir}"
+
+MPLCONFIGDIR="${{TMPDIR:-/tmp}}/mpl_cache" uv run labelseq-lite score "{manifest_path}" \\
+  {flags_str}
+""",
+        encoding="utf-8",
+    )
+
+    submit_script = output_dir / "submit_all.sh"
+    submit_script.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "{log_dir}"
+COUNT_JID=$(qsub -terse "{count_script}" | cut -d. -f1)
+echo "Submitted Stage 1 count array job: $COUNT_JID (1-{n_samples})"
+SCORE_JID=$(qsub -terse -hold_jid "$COUNT_JID" "{score_script}")
+echo "Submitted Stage 2 score job: $SCORE_JID (waiting on $COUNT_JID)"
+""",
+        encoding="utf-8",
+    )
+    submit_script.chmod(0o755)
+    return {
+        "count_script": count_script,
+        "score_script": score_script,
+        "submit_script": submit_script,
+    }
+
+
+def _guess_metadata_from_sample_name(name: str) -> tuple[str, str, int, str]:
+    """Best-effort heuristic to parse (assay, channel, replicate, condition) from lab sample names."""
+    s = name.strip()
+    low = s.lower()
+
+    # Channel & assay
+    if "pem1" in low or "perk" in low:
+        assay, channel = "activity", "pEM1"
+    elif "e40" in low:
+        assay, channel = "activity", "E40"
+    elif "strep" in low:
+        assay, channel = "interaction", "Strep"
+    elif "halo" in low or re.search(r"(?:^|[_\s-])ht(?:[_\s-]|$|\d)", low):
+        assay, channel = "abundance", "HT"
+    elif "flag" in low:
+        assay, channel = "abundance", "Flag"
+    else:
+        assay, channel = "abundance", "UNKNOWN"
+
+    # Replicate number (e.g., _1, rep2, R3, Flag 1)
+    rep = 1
+    m_rep = re.search(r"(?:rep|r)[_\s-]*(\d+)\b", low) or re.search(r"[_\s-]+(\d+)\s*$", low)
+    if m_rep:
+        rep = int(m_rep.group(1))
+
+    # Condition
+    if "hsp90" in low or "pim" in low:
+        cond = "HSP90i"
+    elif "serumstarve" in low or re.search(r"(?:^|[_\s-])ss(?:[_\s-]|$)", low):
+        cond = "SerumStarve"
+    elif "ciar" in low and "lztr1" in low:
+        cond = "LZTR1koCIAR"
+    elif "lztr1" in low:
+        cond = "LZTR1ko"
+    elif "ciar" in low:
+        cond = "CIAR"
+    elif "dmso" in low:
+        cond = "DMSO"
+    else:
+        cond = "No_treatment"
+
+    return assay, channel, rep, cond
+
+
+def import_pooling_sheet(
+    sheet_path: Path,
+    *,
+    fastq_dir: Path | None = None,
+    run_id: str | None = None,
+    project_filter: str | None = None,
+    default_library: str = "library1",
+) -> list[dict[str, str]]:
+    """Parse a lab NextSeq pooling sheet CSV/TSV export into draft manifest rows."""
+    p = Path(sheet_path)
+    delim = "\t" if p.suffix.lower() in (".tsv", ".txt") else ","
+    raw_rows: list[list[str]] = []
+    with p.open("r", encoding="utf-8-sig", newline="") as fh:
+        for row in csv.reader(fh, delimiter=delim):
+            raw_rows.append(row)
+
+    # Locate the header row containing Sample_ID or Sample_Name
+    header_idx = None
+    for i, row in enumerate(raw_rows):
+        norm = [c.strip().lower() for c in row]
+        if "sample_id" in norm or "sample_name" in norm or "sample name" in norm:
+            header_idx = i
+            break
+    if header_idx is None:
+        raise ValueError(f"Could not find 'Sample_ID' or 'Sample_Name' header row in {p}")
+
+    header = [c.strip().lower() for c in raw_rows[header_idx]]
+    id_col = (
+        header.index("sample_id")
+        if "sample_id" in header
+        else header.index("sample_name")
+        if "sample_name" in header
+        else header.index("sample name")
+    )
+    proj_col = header.index("sample_project") if "sample_project" in header else None
+
+    fastqs: list[Path] = []
+    if fastq_dir is not None and fastq_dir.exists():
+        fastqs = sorted(list(fastq_dir.glob("*.fastq.gz")) + list(fastq_dir.glob("*.fastq")))
+
+    rid = run_id or sanitize_key(p.stem)
+    out_rows: list[dict[str, str]] = []
+
+    for row in raw_rows[header_idx + 1 :]:
+        if len(row) <= id_col:
+            continue
+        raw_name = row[id_col].strip()
+        if not raw_name or raw_name.lower().startswith("phix"):
+            continue
+        proj = row[proj_col].strip() if proj_col is not None and proj_col < len(row) else ""
+        if project_filter and project_filter.lower() not in (raw_name + " " + proj).lower():
+            continue
+
+        assay, channel, rep, cond = _guess_metadata_from_sample_name(raw_name)
+        clean_prefix = sanitize_key(raw_name).lower()
+
+        r1_match, r2_match = "", ""
+        if fastqs:
+            cands = [f for f in fastqs if clean_prefix in sanitize_key(f.name).lower()]
+            r1s = [f for f in cands if "_r1" in f.name.lower()]
+            r2s = [f for f in cands if "_r2" in f.name.lower()]
+            if r1s:
+                r1_match = r1s[0].name
+            elif cands:
+                r1_match = cands[0].name
+            if r2s:
+                r2_match = r2s[0].name
+
+        out_rows.append(
+            {
+                "library": default_library,
+                "assay": assay,
+                "condition": cond,
+                "replicate": str(rep),
+                "channel": channel,
+                "run_id": rid,
+                "r1": r1_match or f"TODO_{sanitize_key(raw_name)}_R1.fastq.gz",
+                "r2": r2_match,
+                "merge_mode": "sum",
+                "sample_id": sanitize_key(f"{rid}__{raw_name}"),
+            }
+        )
+
+    return out_rows

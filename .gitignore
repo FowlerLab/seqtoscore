@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+.DS_Store
+*.fastq
+*.fastq.gz
+*.counts.tsv.gz
+output/
+work/
