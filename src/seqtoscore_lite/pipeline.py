@@ -12,20 +12,20 @@ import numpy as np
 import pandas as pd
 from isal import igzip
 
-from labelseq_lite.config import PipelineConfig, SampleEntry, sanitize_key
-from labelseq_lite.count import count_all_samples, count_paths
-from labelseq_lite.identity import canonicalize_variant
-from labelseq_lite.maps import BarcodeRegistry
-from labelseq_lite.qc import generate_cell_qc
-from labelseq_lite.scoring.calibration import (
+from seqtoscore_lite.config import PipelineConfig, SampleEntry, sanitize_key
+from seqtoscore_lite.count import count_all_samples, count_paths
+from seqtoscore_lite.identity import canonicalize_variant
+from seqtoscore_lite.maps import BarcodeRegistry
+from seqtoscore_lite.qc import generate_cell_qc
+from seqtoscore_lite.scoring.calibration import (
     apply_gain_correction,
     apply_standard_curve,
     classify_variants,
     compute_ev_threshold,
     split_unscorable_variants,
 )
-from labelseq_lite.scoring.error_models import get_error_model
-from labelseq_lite.scoring.scorers import get_scorer
+from seqtoscore_lite.scoring.error_models import get_error_model
+from seqtoscore_lite.scoring.scorers import get_scorer
 
 
 def _read_cached_counts(counts_path: Path) -> pd.DataFrame:
@@ -100,9 +100,18 @@ def _assemble_cell_barcode_table(
         slot_entries[(eff_rep, ch)].append(e)
 
     rep_ids = sorted({rep for rep, _ in slot_entries})
-    channels = assay_cfg.channel_order()
-    if not channels:
-        channels = sorted({ch for _, ch in slot_entries})
+    obs_channels = sorted({ch for _, ch in slot_entries})
+    cfg_channels = assay_cfg.channel_order()
+    if assay_cfg.scorer == "count_only" or not cfg_channels:
+        channels = obs_channels
+    elif assay_cfg.scorer == "enrich2" and not assay_cfg.channels:
+        # Auto-detect 2-channel ratio vs >=3-timepoint WLS from manifest channels
+        if len(obs_channels) >= 3 or not set(obs_channels).issubset(set(cfg_channels)):
+            channels = obs_channels
+        else:
+            channels = cfg_channels
+    else:
+        channels = cfg_channels
 
     # Accumulate raw counts per (barcode, source, raw_variant, collision) across slots
     bc_meta: dict[str, tuple[str, str, bool]] = {}
@@ -115,7 +124,7 @@ def _assemble_cell_barcode_table(
             c_path, q_path = count_paths(cache_dir, e.sample_id)
             if not c_path.exists():
                 raise FileNotFoundError(
-                    f"Cached count file missing for {e.sample_id}: {c_path}. Run `labelseq-lite count` first."
+                    f"Cached count file missing for {e.sample_id}: {c_path}. Run `seqtoscore-lite count` first."
                 )
             if e.sample_id not in seen_qc_ids and q_path.exists():
                 sample_qcs.append(json.loads(q_path.read_text(encoding="utf-8")))
@@ -244,42 +253,52 @@ def score_cell(
     cls_meta: dict[str, Any] = {"applied": False}
     std_cls_meta: dict[str, Any] = {"applied": False}
     ev_meta: dict[str, Any] = {"applied": False}
-    assigned_std = registry.standards_assigned.get(assay.lower(), {})
+    assigned_std = registry.assigned_standards_for(assay)
 
     eff_err_model_name = cfg.error.model
     if eff_err_model_name == "auto":
         eff_err_model_name = "enrich2_rml" if score_res.se_col_prefix else "replicate_t"
 
     if score_res.has_scores:
-        # 2. Optional replicate gain correction (before error model & standard curve)
+        # 2. Optional replicate gain correction (positive ratio scale only; guarded by scorer)
         vdf, gain_log, gain_maps = apply_gain_correction(
-            vdf, rep_ids, cfg.calibration, min_mean_barcodes=cfg.filters.min_mean_barcodes
+            vdf,
+            rep_ids,
+            cfg.calibration,
+            min_mean_barcodes=cfg.filters.min_mean_barcodes,
+            supports_gain_correction=score_res.supports_gain_correction,
         )
         any_gain_corrected = any(fn is not None for fn in gain_maps.values())
 
-        # 3. First-class WT-relative score track + CI (pluggable ErrorModel)
+        # 3. Primary score track + CI (pluggable ErrorModel)
         err_model = get_error_model(eff_err_model_name)
-        wt_cols = [f"wt_score_{r}" for r in rep_ids]
+        score_cols = [f"score_{r}" for r in rep_ids]
         se_cols = (
             [f"{score_res.se_col_prefix}_{r}" for r in rep_ids]
             if score_res.se_col_prefix
             else None
         )
-        wt_err = err_model.compute(
+        score_err = err_model.compute(
             vdf,
-            wt_cols,
-            prefix="wt_score",
+            score_cols,
+            prefix="score",
             alpha=cfg.error.alpha,
             barcode_df=bdf,
-            barcode_score_cols=wt_cols,
+            barcode_score_cols=score_cols,
             se_cols=se_cols,
         )
-        vdf = pd.concat([vdf, wt_err], axis=1)
+        vdf = pd.concat([vdf, score_err], axis=1)
 
-        # 4. First-class Standardized score track + CI (using standards.csv assigned values)
+        # 4. Universal Standardized score track + CI (works for LABEL-seq, sortseq/VAMP-seq, etc.)
         skip_std = cfg.should_skip_standard_curve(library, assay)
+        default_std_fit = "through_origin" if score_res.supports_gain_correction else "linear"
         vdf, std_meta = apply_standard_curve(
-            vdf, rep_ids, assigned_std, cfg.calibration, skip=skip_std
+            vdf,
+            rep_ids,
+            assigned_std,
+            cfg.calibration,
+            skip=skip_std,
+            default_fit=default_std_fit,
         )
         std_cols = [f"std_score_{r}" for r in rep_ids]
         std_err = err_model.compute(
@@ -294,7 +313,11 @@ def score_cell(
     # 5. Auditable filtering: barcode cutoff, C-term truncation, construct junction, unknown
     exclude_trunc = (
         assay_cfg.exclude_truncating
-        or (cfg.is_cterm_tagged(library) and assay.lower() in ("abundance", "interaction"))
+        or (
+            cfg.is_cterm_tagged(library)
+            and assay.lower()
+            in ("labelseq_abundance", "labelseq_interaction", "abundance", "interaction")
+        )
     )
     prot_len = cfg.protein_lengths.get(library)
     kept_df, excluded_df = split_unscorable_variants(
@@ -307,9 +330,9 @@ def score_cell(
 
     kept_df = kept_df.copy()
     if score_res.has_scores:
-        # 6. Synonymous-based classification (on both WT score and Standardized score if fitted)
+        # 6. Synonymous-based classification (on both primary score and standardized score if fitted)
         kept_df["classification"], cls_meta = classify_variants(
-            kept_df, "wt_score_mean", cfg.calibration
+            kept_df, "score_mean", cfg.calibration
         )
         if std_meta.get("applied"):
             kept_df["std_classification"], std_cls_meta = classify_variants(
@@ -349,14 +372,14 @@ def score_cell(
         for col in (f"freq_{ch}_{r}",)
     ]
     ratio_cols = [f"ratio_{r}" for r in rep_ids] + ["ratio_mean"]
-    raw_wt_cols = [f"raw_wt_score_{r}" for r in rep_ids] if any_gain_corrected else []
-    wt_track_cols = (
-        [f"wt_score_{r}" for r in rep_ids]
-        + [f"wt_se_{r}" for r in rep_ids]
+    raw_score_cols = [f"raw_score_{r}" for r in rep_ids] if any_gain_corrected else []
+    score_track_cols = (
+        [f"score_{r}" for r in rep_ids]
+        + [f"se_{r}" for r in rep_ids]
         + [f"intercept_{r}" for r in rep_ids]
         + [
-            "wt_score_mean", "wt_score_sd", "wt_score_se",
-            "wt_score_ci_low", "wt_score_ci_high", "wt_score_n_reps", "wt_score_rml_eps",
+            "score_mean", "score_sd", "score_se",
+            "score_ci_low", "score_ci_high", "score_n_reps", "score_rml_eps",
         ]
     )
     std_track_cols = (
@@ -368,8 +391,8 @@ def score_cell(
     ordered_cols = [
         c
         for c in (
-            id_cols + support_cols + count_freq_cols + ratio_cols + raw_wt_cols
-            + wt_track_cols + std_track_cols + cls_cols
+            id_cols + support_cols + count_freq_cols + ratio_cols + raw_score_cols
+            + score_track_cols + std_track_cols + cls_cols
         )
         if c in kept_df.columns
     ]
@@ -415,6 +438,12 @@ def score_cell(
         "channels": channels,
         "min_count": cfg.filters.min_count,
         "min_mean_barcodes": cfg.filters.min_mean_barcodes,
+        "score_scale": score_res.score_scale,
+        "normalization": (
+            score_res.metadata.get("normalize_to")
+            or score_res.metadata.get("logr_method_requested")
+            or "none"
+        ),
         "scorer_metadata": score_res.metadata,
         "error_model": eff_err_model_name,
         "ci_alpha": cfg.error.alpha,
@@ -515,7 +544,7 @@ def run_pipeline(
     map_paths_by_lib = {
         lib: p for lib, (_, p) in zip(registry.library_names, map_specs)
     }
-    log_fn(f"=== labelseq-lite: {len(samples)} FASTQ entries -> {workspace} ===")
+    log_fn(f"=== seqtoscore-lite: {len(samples)} FASTQ entries -> {workspace} ===")
     count_qcs = count_all_samples(
         samples,
         registry,

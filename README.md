@@ -1,80 +1,60 @@
-# labelseq-lite
+# seqtoscore-lite
 
-A fast, cross-platform, modular barcode counting and variant scoring pipeline for **LABEL-seq** ([Simon, Fowler & Maly, *Nature Methods* 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC11785348/); Simon et al., 2026) — designed as the downstream sibling of [`subassembly_lite`](https://github.com/FowlerLab/subassembly_lite).
+Fast, cross-platform, modular barcode counting and variant scoring pipeline for **LABEL-seq**, **FACS sort-seq (VAMP-seq / MultiSTEP)**, **growth & selection assays (Enrich2)**, and **map-free library barcode diversity QC** — built as the downstream sibling of [`FowlerLab/subassembly_lite`](https://github.com/FowlerLab/subassembly_lite).
 
-Runs on **a laptop/desktop or an SGE HPC cluster** with **zero Conda, zero R, zero PEAR, and zero Docker dependencies**.
+- **Zero external CLI dependencies:** Pure Python + native PyPI wheels (`isal`, `numpy`, `pandas`, `scipy`, `matplotlib`, `pyyaml`, `click`) managed cleanly via `uv`. No Conda, R, `PEAR`, `bowtie2`, `samtools`, or Docker.
+- **Native paired-end Q-score consensus:** Vectorized NumPy base-by-base quality consensus automatically rescues R1 cycle errors/`N`s using high-Q R2 mates across `direct_overlap`, `fixed_offset`, `flank_anchor`, `overlap_merge`, and `single_end` layouts.
+- **Two-stage incremental architecture:**
+  - **Stage 1 (`count`):** Streams each FASTQ once into an atomic, immutable `.counts.tsv.gz` + `.qc.json` cache keyed by file, map, and extraction fingerprint — supporting split/multi-run sequencing (`merge_mode=sum` or `separate_rep`), shared controls (`NOBlocker`/`TP0` counted once), and mixed orientations (`fwd` gDNA + `revcomp` cDNA) in one manifest.
+  - **Stage 2 (`score`):** Fast (~1–2s) pluggable scoring, replicate error modeling, optional universal `standards.csv` calibration, and self-contained `qc_report.html` (automatically bundling copied `subassembly_lite` BC LUT QC reports).
 
-## Why `labelseq-lite`?
+## Supported Assay Presets & Scoring Modes
 
-- **Two-stage immutable cache (`count` → `score`):**
-  - **Stage 1 (`count`):** streams demuxed FASTQs with `isal` + vectorized NumPy paired-end Q-score consensus merging (no PEAR subprocesses!) into compact, atomic per-FASTQ count caches (`counts/<sample_id>.counts.tsv.gz`, ~1–3 MB each). Adding a new sequencing run only counts the new FASTQs.
-  - **Stage 2 (`score`):** recomputes all variant scores, CIs, and QC fresh in ~1–3 seconds from cached counts—supporting `merge_mode: sum` (summing deeper re-sequencing of the same tubes *before* `min_count` filtering) and `merge_mode: separate_rep` (independent repeat runs).
-- **Handles real-world NextSeq reads cleanly:** auto-discovers `2×16 bp`, `2×25 bp` (15-bp barcodes + flanks), variable-length barcodes, single-end reads, and forward vs. reverse-complement orientation independently for library maps and `standards.csv` via `labelseq-lite probe`. Base-by-base Q-score consensus automatically rescues R1 cycle 1–2 errors and `N` calls.
-- **First-class dual scores & confidence intervals:** emits both **WT-relative scores** (`wt_score_1..k`, mean, SD, SE, 95% CI) and **Standard-curve calibrated scores** (`std_score_1..k`, mean, SD, SE, 95% CI) alongside pre-filter per-replicate, per-channel raw counts & frequencies.
-- **Pluggable & parameterized:** clean registries for custom `Scorer`s (ratio today; FACS/timecourse later) and `ErrorModel`s (`replicate_t` today; barcode bootstrap / hierarchical EB later), plus optional Simon et al. 2026 modules (outlier barcodes, covariance replicate gain correction, synonymous classification, empty-vector bootstrap DN threshold, C-terminal MCP tag truncation exclusion).
-- **Multi-library pooling & separate `standards.csv`:** accepts multiple `subassembly_lite` barcode-variant maps (`--map libA=... --map libB=...`) with automatic cross-library collision checks, plus a single reusable lab `standards.csv`.
-- **Cluster-ready (SGE):** atomic NFS-safe cache writes, `--sample-index` for SGE array jobs, and `labelseq-lite sge-script` to generate ready-to-submit `01_count_array.sge` + `02_score.sge` (`-hold_jid`) scripts.
+| Assay Preset | Scorer | Error Model (`auto`) | Inputs & Math | Aggregation Level |
+| :--- | :--- | :--- | :--- | :--- |
+| `labelseq_activity` | `ratio` | `replicate_t` | `freq(pEM1) / freq(E40)` normalized to WT = 1 | Barcode → Variant (`mean`/`median`) |
+| `labelseq_abundance` | `ratio` | `replicate_t` | `freq(Flag) / freq(HT)` normalized to WT = 1 | Barcode → Variant (`mean`/`median`) |
+| `labelseq_interaction` | `ratio` | `replicate_t` | `freq(Strep) / freq(Flag)` normalized to WT = 1 | Barcode → Variant (`mean`/`median`) |
+| `sortseq` | `weighted_bin` | `replicate_t` | Weighted bin freq across `Q1..Q4` (uniform `0.25..1.0` or custom), scaled WT=1 / nonsense=0 | Barcode → Variant (`mean`/`median`) |
+| `growth` | `enrich2` *(auto)* | `enrich2_rml` | **2 channels:** Enrich2 log-ratio + Poisson SE (`+0.5` pseudocount)<br/>**≥3 timepoints:** Enrich2 WLS regression slope + `SE_slope` | Variant summed counts (exact Rubin et al. 2017) |
+| `count_only` | `count_only` | — | Summed raw barcode counts & Option-B frequencies + full LUT coverage QC | Variant summed counts |
+| `barcode-qc` *(CLI)* | Map-free | — | PE Q-consensus + 1-bp directional collapse → real unique BCs, Chao1, Good-Turing | Map-free library QC |
 
-## Installation
-
-Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.11+):
-
-```bash
-git clone https://github.com/FowlerLab/labelseq-lite.git
-cd labelseq-lite
-uv sync
-uv run labelseq-lite --help
-```
+*(Legacy short assay aliases `activity`, `abundance`, `interaction`, `vampseq`, `multistep`, and `growth_wls` continue to resolve transparently.)*
 
 ## Quick Start
 
-### 1. Probe your FASTQ against your `subassembly_lite` map + `standards.csv`
 ```bash
-uv run labelseq-lite probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
-  --map araf_nterm=ARAF_clusters_transl_softfilter.csv.gz \
+# Install environment
+uv sync --extra dev
+
+# 1. Probe one FASTQ pair against PacBio BC LUT(s) (+ optional standards.csv)
+uv run seqtoscore-lite probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
+  --map mylib=clusters_transl_softfilter.csv.gz \
   --standards standards.csv \
   --write-config config.yaml
-```
 
-### 2. Run Stage 1 (cached counting) + Stage 2 (scoring & QC)
-```bash
-uv run labelseq-lite run manifest.csv \
-  --config config.yaml \
-  --data-dir /path/to/fastqs \
-  --workspace results/araf \
-  --cpus 6
-```
+# 2. Run Stage 1 (cached counting) + Stage 2 (scoring & QC) end-to-end
+uv run seqtoscore-lite run manifest.csv --config config.yaml --workspace results/my_expt --cpus 6
 
-### 3. Tweak scoring parameters and re-score in ~2 seconds (reuses `counts/` cache)
-```bash
-uv run labelseq-lite score manifest.csv \
-  --config config.yaml \
-  --workspace results/araf
-```
+# 3. Re-score instantly from cached counts after tweaking config.yaml or adding standards.csv
+uv run seqtoscore-lite score manifest.csv --config config.yaml --workspace results/my_expt
 
-### 4. Generate SGE cluster array jobs
-```bash
-uv run labelseq-lite sge-script manifest.csv \
-  --map araf_nterm=ARAF_clusters_transl_softfilter.csv.gz \
-  --standards standards.csv \
-  --config config.yaml \
-  --data-dir /net/fowler/vol1/shared/fastqs \
-  --workspace /net/fowler/vol1/shared/work/araf \
-  --output-dir sge_jobs
-bash sge_jobs/submit_all.sh
+# 4. Map-free library barcode diversity QC (pre-PacBio)
+uv run seqtoscore-lite barcode-qc --manifest barcode_qc_manifest.csv \
+  --data-dir /path/to/fastqs --output-dir results/barcode_qc --cpus 4
+
+# 5. Generate SGE array-job (count) + hold_jid (score) cluster scripts
+uv run seqtoscore-lite sge-script manifest.csv --config config.yaml \
+  --map mylib=clusters_transl_softfilter.csv.gz \
+  --workspace /shared/pipeline_outputs/LABELSEQ/my_expt \
+  --output-dir /shared/pipeline_outputs/LABELSEQ/my_expt/sge
 ```
 
 ## Documentation
 
-- **[User Guide & CLI Reference](docs/usage.md)** — `manifest.csv`, `standards.csv`, `config.yaml`, output column schemas, and `import-sheet`.
-- **[`pipeline_notes` Spec](docs/pipeline_notes_spec.md)** — Shared sample-sheet annotation conventions across LABEL-seq, VISSEQ/FACS, selection/gDNA, and LibraryBuild.
-- **[Agentic Manifest Workflow](docs/agentic_manifest_workflow.md)** — Cluster directory layout (`raw_data/`, `reference_data/labelseq/`, `pipeline_outputs/`), plain-language prompts, and interactive manifest interview protocol.
-- **[Architecture & Algorithms](docs/architecture.md)** — Two-stage caching, paired-end Q-score consensus, canonical variant identity, and pluggable scorer/error-model extension points.
-- **[AI Agent Guide (`AGENTS.md`)](AGENTS.md)** — Local and SGE cluster (SSH `ControlMaster` + Duo 2FA) playbooks for coding agents.
-
-## Development
-
-```bash
-uv sync --extra dev
-MPLCONFIGDIR=/tmp/mpl_cache uv run pytest -v
-```
+- [docs/usage.md](docs/usage.md) — Input schemas, CLI reference, outputs (`score_*` & `std_score_*`), and troubleshooting
+- [docs/architecture.md](docs/architecture.md) — Two-stage cache model, PE Q-score consensus, barcode vs. variant aggregation, and pluggable scoring/CI architecture
+- [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) — Shared cluster directory layout, agentic manifest interview, and pre-launch confirmation gate
+- [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) — Sample-sheet `pipeline_notes` specification across assays
+- [AGENTS.md](AGENTS.md) — Guide for AI coding & research agents

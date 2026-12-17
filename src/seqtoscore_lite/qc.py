@@ -26,7 +26,7 @@ def _fig_to_b64(fig) -> str:
 def compute_replicate_correlations(
     variant_df: pd.DataFrame,
     rep_ids: list[int],
-    col_prefix: str = "wt_score",
+    col_prefix: str = "score",
 ) -> dict[str, dict[str, float | int | None]]:
     """Compute pairwise Pearson r and Spearman rho across replicates."""
     out: dict[str, dict[str, float | int | None]] = {}
@@ -200,7 +200,7 @@ def generate_cell_qc(
     """Write qc/summary.json, copy upstream BC LUT QC, and render self-contained qc_report.html."""
     qc_dir.mkdir(parents=True, exist_ok=True)
 
-    rep_corrs = compute_replicate_correlations(variant_df, rep_ids, "wt_score")
+    rep_corrs = compute_replicate_correlations(variant_df, rep_ids, "score")
     recovery = compute_variant_recovery(variant_df, lut_variants_df, protein_length=protein_length)
     upstream = bundle_upstream_qc(
         qc_dir, library=library, map_path=map_path, library_build_qc=library_build_qc
@@ -428,17 +428,17 @@ def generate_cell_qc(
         plots.append(("Fraction of Variants Recovered", _fig_to_b64(fig)))
         plt.close(fig)
 
-    # 5. Replicate-vs-replicate scatter plots (WT score, or log10 frequency for count_only)
+    # 5. Replicate-vs-replicate scatter plots (primary score, or log10 frequency for count_only)
     pairs = list(combinations(rep_ids, 2))
-    has_wt_scores = any(f"wt_score_{r}" in variant_df.columns for r in rep_ids)
-    if pairs and len(variant_df) and (has_wt_scores or channels):
+    has_scores = any(f"score_{r}" in variant_df.columns for r in rep_ids)
+    if pairs and len(variant_df) and (has_scores or channels):
         fig, axes = plt.subplots(1, len(pairs), figsize=(4.2 * len(pairs), 3.8), squeeze=False)
         any_plotted = False
         for idx, (r1, r2) in enumerate(pairs):
             ax = axes[0, idx]
-            if has_wt_scores:
-                c1, c2 = f"wt_score_{r1}", f"wt_score_{r2}"
-                xlabel, ylabel = f"WT score rep {r1}", f"WT score rep {r2}"
+            if has_scores:
+                c1, c2 = f"score_{r1}", f"score_{r2}"
+                xlabel, ylabel = f"Score rep {r1}", f"Score rep {r2}"
             else:
                 ch0 = channels[0]
                 c1, c2 = f"freq_{ch0}_{r1}", f"freq_{ch0}_{r2}"
@@ -446,13 +446,13 @@ def generate_cell_qc(
             if c1 not in variant_df.columns or c2 not in variant_df.columns:
                 continue
             sub = variant_df[[c1, c2]].apply(pd.to_numeric, errors="coerce").dropna()
-            if not has_wt_scores:
+            if not has_scores:
                 sub = sub[(sub[c1] > 0) & (sub[c2] > 0)]
             if len(sub):
                 any_plotted = True
                 x = sub[c1].to_numpy(dtype=float)
                 y = sub[c2].to_numpy(dtype=float)
-                if not has_wt_scores:
+                if not has_scores:
                     x, y = np.log10(x), np.log10(y)
                 ax.scatter(x, y, s=6, alpha=0.35, color="#2b6cb0", edgecolors="none")
                 lo = float(np.nanpercentile(np.concatenate([x, y]), 0.5))
@@ -461,7 +461,7 @@ def generate_cell_qc(
                     ax.plot([lo, hi], [lo, hi], color="#718096", ls="--", lw=1)
                     ax.set_xlim(lo, hi)
                     ax.set_ylim(lo, hi)
-                if has_wt_scores:
+                if has_scores:
                     corr = rep_corrs.get(f"rep{r1}_vs_rep{r2}", {})
                     pr = corr.get("pearson_r")
                     sr = corr.get("spearman_rho")
@@ -481,15 +481,15 @@ def generate_cell_qc(
         if any_plotted:
             fig.tight_layout()
             title_5 = (
-                "Replicate Correlation (WT-Relative Score)"
-                if has_wt_scores
+                "Replicate Correlation (Score)"
+                if has_scores
                 else f"Replicate Correlation (log10 Frequency, {channels[0]})"
             )
             plots.append((title_5, _fig_to_b64(fig)))
         plt.close(fig)
 
-    # 6. Synonymous vs. Missense vs. Nonsense histogram (WT & Standardized score)
-    if len(variant_df) and "wt_score_mean" in variant_df.columns:
+    # 6. Synonymous vs. Missense vs. Nonsense histogram (Primary & Standardized score)
+    if len(variant_df) and "score_mean" in variant_df.columns:
         has_std = (
             "std_score_mean" in variant_df.columns
             and variant_df["std_score_mean"].notna().any()
@@ -503,7 +503,7 @@ def generate_cell_qc(
             ("3nt deletion", "#d69e2e"),
         ]
         for p_idx, (col, title) in enumerate(
-            [("wt_score_mean", "WT-Relative Score")]
+            [("score_mean", "Primary Score")]
             + ([("std_score_mean", "Standardized Score")] if has_std else [])
         ):
             ax = axes[0, p_idx]
@@ -554,14 +554,14 @@ def generate_cell_qc(
             r_meta = std_meta.get("replicates", {}).get(str(rep), {})
             if not r_meta.get("fitted"):
                 continue
-            col = f"wt_score_{rep}"
+            col = f"score_{rep}"
             sub = std_rows.dropna(subset=["assigned", col])
             c = colors[i % len(colors)]
             ax.scatter(sub["assigned"], sub[col], color=c, s=36, label=f"rep {rep} (m={r_meta['slope']:.3f}, R²={r_meta['r2']:.3f})")
             xs = np.linspace(0, float(sub["assigned"].max()) * 1.05, 50)
             ax.plot(xs, r_meta["slope"] * xs + r_meta.get("intercept", 0.0), color=c, lw=1.3, alpha=0.8)
         ax.set_xlabel("Assigned standard value")
-        ax.set_ylabel("Measured WT-relative score")
+        ax.set_ylabel("Measured primary score")
         ax.set_title("Per-Replicate Standard Curve Calibration")
         ax.legend(frameon=False, fontsize=8)
         fig.tight_layout()
@@ -618,7 +618,7 @@ def generate_cell_qc(
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>labelseq-lite QC — {html.escape(cell_name)}</title>
+<title>seqtoscore-lite QC — {html.escape(cell_name)}</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
          max-width: 1080px; margin: 24px auto; padding: 0 20px; color: #1a202c; line-height: 1.5; }}
@@ -634,7 +634,7 @@ def generate_cell_qc(
 </style>
 </head>
 <body>
-  <h1>labelseq-lite QC Report: {html.escape(cell_name)}</h1>
+  <h1>seqtoscore-lite QC Report: {html.escape(cell_name)}</h1>
   <div class="cards">
     <div class="card"><div class="k">Scored Variants</div><div class="v">{len(variant_df):,}</div></div>
     <div class="card"><div class="k">LUT Recovery</div><div class="v">{lut_pct_str}</div></div>

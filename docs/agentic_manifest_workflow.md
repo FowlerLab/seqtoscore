@@ -1,6 +1,6 @@
 # Agentic Experiment Manifest Workflow
 
-Because wet-lab sample naming inevitably varies across people and runs, `labelseq-lite` pairs a lightweight `pipeline_notes` column in the sequencing sample sheets with an **agentic interview workflow** that drafts, validates, and updates each experiment's `manifest.csv` and `config.yaml`.
+Because wet-lab sample naming inevitably varies across people and runs, `seqtoscore-lite` pairs a lightweight `pipeline_notes` column in the sequencing sample sheets with an **agentic interview workflow** that drafts, validates, and updates each experiment's `manifest.csv` and `config.yaml`.
 
 ## Shared Cluster Directory Convention
 
@@ -20,8 +20,9 @@ Because wet-lab sample naming inevitably varies across people and runs, `labelse
     │   ├── scores/<library>__<assay>__<cond>/ #   variant_scores.tsv, barcode_scores.tsv.gz, excluded_variants.tsv
     │   │   └── qc/                            #   qc_report.html, summary.json, bc_lut_qc/
     │   └── sge_jobs/                          #   Generated SGE array + hold_jid scripts & logs
-    ├── VISSEQ/<experiment_id>/
-    └── LibraryBuild/<library_id>/             # Reserved for future LibraryBuild QC
+    ├── SORTSEQ/<experiment_id>/               # 4-bin FACS sort-seq (VAMP-seq / MultiSTEP)
+    ├── GROWTH/<experiment_id>/                # Enrich2 growth / selection / toxicity
+    └── LibraryBuild/<library_id>/             # Map-free barcode-qc reports & plasmid QC
 ```
 
 ---
@@ -39,7 +40,7 @@ Do **not** copy-paste rows from Google Sheets into chat; just give the agent the
 ### 3. Re-run an existing experiment with a new PacBio BC LUT
 > *"Update `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` to use the new BC LUT from `raw_data/PacBio/261220` and re-run on SGE."*
 
-*(Because `labelseq-lite`'s Stage 1 count cache hashes the BC LUT fingerprint, switching maps automatically triggers a clean recount and fresh scoring with zero stale-cache risk.)*
+*(Because `seqtoscore-lite`'s Stage 1 count cache hashes the BC LUT fingerprint, switching maps automatically triggers a clean recount and fresh scoring with zero stale-cache risk.)*
 
 ---
 
@@ -55,7 +56,7 @@ When asked to create or update an experiment manifest, the agent follows these 7
    - Condition label normalization (e.g., `HSp90` → `HSP90i`, `untreated` → `No_treatment` vs. `DMSO`).
    - Library/construct flags: C-terminal MCP tag (`cterm_tagged_libraries`, which excludes truncating variants on abundance/interaction), `standards.csv` version, and whether to skip standard curve (e.g., BRAF activity).
    - Pooled sub-libraries (`library="libA;libB"` or `"*"`).
-4. **Write `manifest.csv` & run `probe`:** Write `<expt>/manifest.csv`, run `labelseq-lite probe` on representative FASTQ pair(s) against the chosen BC LUT(s) + `standards.csv`, verify hit rate, orientation (`fwd`/`revcomp`), and R1/R2 overlap, and write `<expt>/config.yaml`.
-5. **Pre-Launch Confirmation Gate (Required):** Before submitting any SGE jobs or running full counting/scoring, show the user a clear summary table of **every final analysis to be launched** (output directory, BC LUTs, channels/conditions/replicates, scorer & normalization, key flags) and **offer to show the completed `manifest.csv` and `config.yaml` files**. Wait for explicit user confirmation before launching.
-6. **Execute via SGE (or local/compute node):** Submit `labelseq-lite sge-script` (`01_count_array.sge` + `-hold_jid` `02_score.sge`) or run on an allocated `qlogin` compute node—never run heavy counting on a login node.
+4. **Write `manifest.csv` & run `probe`:** Write `<expt>/manifest.csv`, run `seqtoscore-lite probe` on representative FASTQ pair(s) against the chosen BC LUT(s) + `standards.csv`, verify hit rate, orientation (`fwd`/`revcomp`), and R1/R2 overlap, and write `<expt>/config.yaml`.
+5. **Pre-Launch Confirmation Gate (Required):** Before submitting any SGE jobs or running full counting/scoring, show the user a clear summary table of **every final analysis to be launched** (output directory, BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml` files**. Wait for explicit user confirmation before launching.
+6. **Execute via SGE (or local/compute node):** Submit `seqtoscore-lite sge-script` (`01_count_array.sge` + `-hold_jid` `02_score.sge`) or run on an allocated `qlogin` compute node—never run heavy counting on a login node.
 7. **Report QC summary:** Inspect `<expt>/scores/<cell>/qc/summary.json` and report mapping rate, scored vs. excluded variants, LUT & theoretical recovery, replicate correlations, standard curve *R²*, and link to `qc/qc_report.html` (which also bundles the copied BC LUT QC report).

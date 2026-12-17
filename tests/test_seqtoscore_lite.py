@@ -1,4 +1,4 @@
-"""Comprehensive unit and end-to-end synthetic tests for labelseq-lite."""
+"""Comprehensive unit and end-to-end synthetic tests for seqtoscore-lite."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 from isal import igzip
 
-from labelseq_lite.config import (
+from seqtoscore_lite.config import (
     CalibrationConfig,
     ExtractConfig,
     FilterConfig,
@@ -20,14 +20,14 @@ from labelseq_lite.config import (
     load_manifest,
     save_config,
 )
-from labelseq_lite.count import count_sample
-from labelseq_lite.extract import ExtractionStats, extract_barcodes_chunk, rescue_1mm
-from labelseq_lite.identity import canonicalize_variant
-from labelseq_lite.maps import load_registry, revcomp
-from labelseq_lite.pipeline import run_pipeline
-from labelseq_lite.probe import probe_fastq
-from labelseq_lite.scoring.calibration import apply_gain_correction
-from labelseq_lite.sge import import_pooling_sheet, write_sge_scripts
+from seqtoscore_lite.count import count_sample
+from seqtoscore_lite.extract import ExtractionStats, extract_barcodes_chunk, rescue_1mm
+from seqtoscore_lite.identity import canonicalize_variant
+from seqtoscore_lite.maps import load_registry, revcomp
+from seqtoscore_lite.pipeline import run_pipeline
+from seqtoscore_lite.probe import probe_fastq
+from seqtoscore_lite.scoring.calibration import apply_gain_correction
+from seqtoscore_lite.sge import import_pooling_sheet, write_sge_scripts
 
 
 def _write_fq_gz(path: Path, records: list[tuple[str, str, str]]) -> None:
@@ -278,7 +278,7 @@ def test_end_to_end_pipeline_dual_scores_split_runs_and_multimap(tmp_path: Path)
             bc_true_ratio[bc] = true_r
     rows_b.append((collision_bc, "S50A"))
 
-    # Separate standards.csv: assigned slope m = 2.0 relative to WT (so std_score = wt_score / 2.0)
+    # Separate standards.csv: assigned slope m = 2.0 relative to WT (so std_score = score / 2.0)
     std_defs = [
         ("Wild Type_std", "standard", 1.0, 2.0, 6),
         ("E695*_std", "standard", 0.16, 0.32, 6),
@@ -395,14 +395,14 @@ def test_end_to_end_pipeline_dual_scores_split_runs_and_multimap(tmp_path: Path)
     a10 = vdf[vdf["variant"] == "A10-"].iloc[0]
     assert a10["total_barcodes"] == 6
     assert a10["variant_category"] == "3nt deletion"
-    assert a10["wt_score_mean"] == pytest.approx(0.50, abs=0.05)
+    assert a10["score_mean"] == pytest.approx(0.50, abs=0.05)
 
     # Check G12V outlier barcode was removed (true score ~0.25, NOT inflated by 25x outlier!)
     g12v = vdf[vdf["variant"] == "G12V"].iloc[0]
-    assert g12v["wt_score_mean"] == pytest.approx(0.25, abs=0.05)
-    assert g12v["wt_score_ci_low"] < g12v["wt_score_mean"] < g12v["wt_score_ci_high"]
+    assert g12v["score_mean"] == pytest.approx(0.25, abs=0.05)
+    assert g12v["score_ci_low"] < g12v["score_mean"] < g12v["score_ci_high"]
 
-    # Check dual score tracks: std_score should be ~wt_score / 2.0 (since standards had slope=2.0)
+    # Check dual score tracks: std_score should be ~score / 2.0 (since standards had slope=2.0)
     assert summary["standard_curve"]["applied"] is True
     assert g12v["std_score_mean"] == pytest.approx(0.125, abs=0.03)
     assert g12v["std_score_ci_low"] < g12v["std_score_mean"] < g12v["std_score_ci_high"]
@@ -454,9 +454,9 @@ def test_gain_correction_recovers_compressed_replicate():
             "variant": [f"A{i}C" for i in range(n)],
             "variant_category": ["missense"] * n,
             "mean_quant_barcodes": [12.0] * n,
-            "wt_score_1": r1,
-            "wt_score_2": r2,
-            "wt_score_3": r3,
+            "score_1": r1,
+            "score_2": r2,
+            "score_3": r3,
         }
     )
     cfg = CalibrationConfig(gain_correction_enabled="auto", gain_min_variants=500)
@@ -467,7 +467,7 @@ def test_gain_correction_recovers_compressed_replicate():
     assert maps[3] is None
     # Corrected rep 2 should now closely match true_log (RMSE dramatically reduced)
     rmse_before = float(np.sqrt(np.mean((np.log10(r2) - true_log) ** 2)))
-    rmse_after = float(np.sqrt(np.mean((np.log10(corr_df["wt_score_2"]) - true_log) ** 2)))
+    rmse_after = float(np.sqrt(np.mean((np.log10(corr_df["score_2"]) - true_log) ** 2)))
     assert rmse_after < rmse_before * 0.35
 
 
@@ -504,8 +504,8 @@ def test_import_pooling_sheet_and_sge_scripts(tmp_path: Path):
 
 
 def test_weighted_bin_vampseq_scorer():
-    from labelseq_lite.config import AssayConfig, FilterConfig
-    from labelseq_lite.scoring.scorers import get_scorer
+    from seqtoscore_lite.config import AssayConfig, FilterConfig
+    from seqtoscore_lite.scoring.scorers import get_scorer
 
     # 3 variants (WT, missense, nonsense) x 3 barcodes each x 2 replicates x 4 bins (Q1..Q4)
     # Note: nonsense has 0 reads in Q3/Q4 -> must NOT be dropped!
@@ -545,18 +545,18 @@ def test_weighted_bin_vampseq_scorer():
     res = get_scorer("weighted_bin").score(bc_df, assay_cfg, FilterConfig(min_count=10), [1, 2])
     vdf = res.variant_df.set_index("variant")
 
-    assert vdf.loc["WT", "wt_score_1"] == pytest.approx(1.0, abs=1e-6)
-    assert vdf.loc["Q20*", "wt_score_1"] == pytest.approx(0.0, abs=1e-6)
+    assert vdf.loc["WT", "score_1"] == pytest.approx(1.0, abs=1e-6)
+    assert vdf.loc["Q20*", "score_1"] == pytest.approx(0.0, abs=1e-6)
     # Intermediate missense sits cleanly between nonsense (0) and WT (1)
-    assert 0.35 < vdf.loc["A10V", "wt_score_1"] < 0.75
-    assert vdf.loc["A10V", "wt_score_1"] == pytest.approx(vdf.loc["A10V", "wt_score_2"], abs=1e-6)
+    assert 0.35 < vdf.loc["A10V", "score_1"] < 0.75
+    assert vdf.loc["A10V", "score_1"] == pytest.approx(vdf.loc["A10V", "score_2"], abs=1e-6)
     assert vdf.loc["Q20*", "quant_barcodes_rep_1"] == 3
 
 
 def test_enrich2_ratio_and_rml_meta_analysis():
-    from labelseq_lite.config import AssayConfig, FilterConfig
-    from labelseq_lite.scoring.error_models import get_error_model
-    from labelseq_lite.scoring.scorers import get_scorer
+    from seqtoscore_lite.config import AssayConfig, FilterConfig
+    from seqtoscore_lite.scoring.error_models import get_error_model
+    from seqtoscore_lite.scoring.scorers import get_scorer
 
     # Exact hand-verifiable counts: WT=100->100, GOF=100->400, LOF_dropout=100->0
     rows = []
@@ -598,34 +598,34 @@ def test_enrich2_ratio_and_rml_meta_analysis():
     vdf = res.variant_df.set_index("variant")
 
     # Exact Rubin et al. (2017) Enrich2 log-ratio and Poisson SE
-    assert vdf.loc["WT", "wt_score_1"] == 0.0
-    assert vdf.loc["WT", "wt_se_1"] == 0.0
+    assert vdf.loc["WT", "score_1"] == 0.0
+    assert vdf.loc["WT", "se_1"] == 0.0
 
     exp_gof_r1 = (np.log(400.5) - np.log(100.5)) - (np.log(100.5) - np.log(100.5))
     exp_gof_se1 = np.sqrt(1 / 400.5 + 1 / 100.5 + 1 / 100.5 + 1 / 100.5)
-    assert vdf.loc["M918T", "wt_score_1"] == pytest.approx(exp_gof_r1, rel=1e-9)
-    assert vdf.loc["M918T", "wt_se_1"] == pytest.approx(exp_gof_se1, rel=1e-9)
+    assert vdf.loc["M918T", "score_1"] == pytest.approx(exp_gof_r1, rel=1e-9)
+    assert vdf.loc["M918T", "se_1"] == pytest.approx(exp_gof_se1, rel=1e-9)
 
     # Zero-count lethal dropout gets finite negative Enrich2 score via +0.5 pseudocount
     exp_lof_r1 = (np.log(0.5) - np.log(100.5)) - (np.log(100.5) - np.log(100.5))
-    assert vdf.loc["W50*", "wt_score_1"] == pytest.approx(exp_lof_r1, rel=1e-9)
+    assert vdf.loc["W50*", "score_1"] == pytest.approx(exp_lof_r1, rel=1e-9)
 
     # Combine replicates via Enrich2 RML random-effects meta-analysis
     err_df = get_error_model("enrich2_rml").compute(
         res.variant_df,
-        ["wt_score_1", "wt_score_2"],
-        prefix="wt_score",
-        se_cols=["wt_se_1", "wt_se_2"],
+        ["score_1", "score_2"],
+        prefix="score",
+        se_cols=["se_1", "se_2"],
     )
     err_df.index = res.variant_df["variant"]
-    assert err_df.loc["WT", "wt_score_mean"] == 0.0
-    assert err_df.loc["WT", "wt_score_se"] == 0.0
-    assert err_df.loc["M918T", "wt_score_mean"] == pytest.approx(np.log(3.9), abs=0.05)
-    assert err_df.loc["M918T", "wt_score_ci_low"] < err_df.loc["M918T", "wt_score_mean"] < err_df.loc["M918T", "wt_score_ci_high"]
+    assert err_df.loc["WT", "score_mean"] == 0.0
+    assert err_df.loc["WT", "score_se"] == 0.0
+    assert err_df.loc["M918T", "score_mean"] == pytest.approx(np.log(3.9), abs=0.05)
+    assert err_df.loc["M918T", "score_ci_low"] < err_df.loc["M918T", "score_mean"] < err_df.loc["M918T", "score_ci_high"]
 
 
 def test_enrich2_wls_regression():
-    from labelseq_lite.scoring.scorers import vectorized_enrich2_wls
+    from seqtoscore_lite.scoring.scorers import vectorized_enrich2_wls
 
     # Exact synthetic exponential growth across 4 timepoints [0, 1, 2, 4]
     tps = np.array([0.0, 1.0, 2.0, 4.0])
@@ -662,9 +662,9 @@ def test_enrich2_wls_regression():
 
 
 def test_count_only_and_mixed_orientation_shared_control(tmp_path: Path):
-    from labelseq_lite.config import AssayConfig, ExtractConfig, FilterConfig, PipelineConfig, load_manifest
-    from labelseq_lite.maps import load_registry, revcomp
-    from labelseq_lite.pipeline import run_pipeline
+    from seqtoscore_lite.config import AssayConfig, ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore_lite.maps import load_registry, revcomp
+    from seqtoscore_lite.pipeline import run_pipeline
 
     # Build a small 16-bp barcode map
     bcs = [
@@ -733,15 +733,15 @@ def test_count_only_and_mixed_orientation_shared_control(tmp_path: Path):
     assert res["n_cells"] == 2
     # Mixed orientation auto-detected per sample!
     growth_df = pd.read_csv(ws / "scores/lib1__growth__drugA/variant_scores.tsv", sep="\t").set_index("variant")
-    assert growth_df.loc["WT", "wt_score_mean"] == 0.0
-    assert growth_df.loc["A10V", "wt_score_mean"] > 0.9
-    assert growth_df.loc["Q20*", "wt_score_mean"] < -1.5
+    assert growth_df.loc["WT", "score_mean"] == 0.0
+    assert growth_df.loc["A10V", "score_mean"] > 0.9
+    assert growth_df.loc["Q20*", "score_mean"] < -1.5
     assert (ws / "scores/lib1__count_only__baseline/qc/qc_report.html").exists()
 
 
 def test_barcode_qc_mapfree_error_collapse(tmp_path: Path):
-    from labelseq_lite.barcode_qc import collapse_1mm_directional, run_barcode_qc_batch
-    from labelseq_lite.maps import revcomp
+    from seqtoscore_lite.barcode_qc import collapse_1mm_directional, run_barcode_qc_batch
+    from seqtoscore_lite.maps import revcomp
 
     # 3 real 16-bp barcodes + 1-bp error clouds around them
     real_bcs = [
@@ -780,8 +780,8 @@ def test_barcode_qc_mapfree_error_collapse(tmp_path: Path):
 
 def test_missing_replicate_channel_handled_cleanly():
     """Ensure a replicate missing one channel (tot_raw == 0) does not crash Option-B freq."""
-    from labelseq_lite.config import AssayConfig, FilterConfig
-    from labelseq_lite.scoring.scorers import get_scorer
+    from seqtoscore_lite.config import AssayConfig, FilterConfig
+    from seqtoscore_lite.scoring.scorers import get_scorer
 
     rows = []
     for var, cat, f_val in [("WT", "WT", 100), ("A10V", "missense", 50)]:
@@ -808,10 +808,171 @@ def test_missing_replicate_channel_handled_cleanly():
     assay_cfg = AssayConfig(numerator="Flag", denominator="HT", scorer="ratio")
     res = get_scorer("ratio").score(bc_df, assay_cfg, FilterConfig(min_count=10), [1, 2, 3])
     vdf = res.variant_df.set_index("variant")
-    assert vdf.loc["A10V", "wt_score_1"] == pytest.approx(0.5, abs=1e-6)
-    assert vdf.loc["A10V", "wt_score_2"] == pytest.approx(0.5, abs=1e-6)
-    assert pd.isna(vdf.loc["A10V", "wt_score_3"])
+    assert vdf.loc["A10V", "score_1"] == pytest.approx(0.5, abs=1e-6)
+    assert vdf.loc["A10V", "score_2"] == pytest.approx(0.5, abs=1e-6)
+    assert pd.isna(vdf.loc["A10V", "score_3"])
     assert pd.isna(vdf.loc["A10V", "freq_HT_3"])
     assert int(vdf.loc["A10V", "count_Flag_3"]) == 150
+
+
+def test_sortseq_universal_standards_and_gain_guard(tmp_path: Path):
+    """Verify standards.csv calibrates sortseq/VAMP-seq (linear fit) and gain_correction skips."""
+    from seqtoscore_lite.config import CalibrationConfig, ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore_lite.maps import load_registry, revcomp
+    from seqtoscore_lite.pipeline import run_pipeline
+
+    bcs = [
+        ("ACGTACGTACGTACGT", "WT"),
+        ("TGCATGCATGCATGCA", "WT"),
+        ("GGGGCCCCAAAATTTT", "A10V"),
+        ("AAAATTTTGGGGCCCC", "A10V"),
+        ("CGTACGTACGTACGTA", "Q20*"),
+        ("ATCGATCGATCGATCG", "Q20*"),
+    ]
+    map_csv = tmp_path / "f8.csv"
+    map_csv.write_text(
+        "barcode,aaChanges,size\n" + "\n".join(f"{b},{v},10" for b, v in bcs) + "\n",
+        encoding="utf-8",
+    )
+    # Generic standards.csv with a single `assigned` column (works for any assay including sortseq!)
+    std_csv = tmp_path / "standards.csv"
+    std_csv.write_text(
+        "barcode,name,role,assigned\n"
+        "TTTTGGGGCCCCAAAA,StdHigh,standard,1.0\n"
+        "CCCCTTTTAAAAGGGG,StdMid,standard,0.5\n"
+        "GCTAGCTAGCTAGCTA,StdLow,standard,0.0\n",
+        encoding="utf-8",
+    )
+    # Bin distributions across Q1..Q4 for each barcode (2 replicates)
+    dists = {
+        "ACGTACGTACGTACGT": [5, 10, 30, 155],
+        "TGCATGCATGCATGCA": [5, 10, 30, 155],
+        "GGGGCCCCAAAATTTT": [10, 90, 90, 10],
+        "AAAATTTTGGGGCCCC": [10, 90, 90, 10],
+        "CGTACGTACGTACGTA": [180, 20, 0, 0],
+        "ATCGATCGATCGATCG": [180, 20, 0, 0],
+        "TTTTGGGGCCCCAAAA": [5, 10, 30, 155],   # StdHigh ~ WT (1.0)
+        "CCCCTTTTAAAAGGGG": [10, 90, 90, 10],   # StdMid ~ 0.5
+        "GCTAGCTAGCTAGCTA": [180, 20, 0, 0],    # StdLow ~ nonsense (0.0)
+    }
+    m_rows = []
+    for rep in (1, 2):
+        for qi, q in enumerate(("Q1", "Q2", "Q3", "Q4")):
+            recs = []
+            idx = 0
+            for bc, d in dists.items():
+                for _ in range(d[qi]):
+                    idx += 1
+                    recs.append((f"r{idx}", bc, "I" * 16))
+            p1 = tmp_path / f"f8_{q}_r{rep}_R1.fastq.gz"
+            _write_fq_gz(p1, recs)
+            m_rows.append(
+                f"f8,sortseq,antiA2,{rep},{q},r1,{p1.name},,"
+            )
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(
+        "library,assay,condition,replicate,channel,run_id,r1,r2,merge_mode\n"
+        + "\n".join(m_rows)
+        + "\n",
+        encoding="utf-8",
+    )
+    reg = load_registry([("f8", map_csv)], standards_path=std_csv)
+    cfg = PipelineConfig(
+        extract=ExtractConfig(mode="single_end", orientation="fwd", standards_orientation="fwd", barcode_len=16),
+        filters=FilterConfig(min_count=10, min_mean_barcodes=1.0, outlier_enabled=False),
+        calibration=CalibrationConfig(gain_correction_enabled="auto", standard_curve_enabled="auto", standard_curve_fit="auto"),
+    )
+    ws = tmp_path / "ws_sort"
+    run_pipeline(load_manifest(manifest, data_dir=tmp_path), reg, [("f8", map_csv)], std_csv, cfg, ws, cpus=1, skip_qc=True)
+
+    cell = ws / "scores/f8__sortseq__antiA2"
+    vdf = pd.read_csv(cell / "variant_scores.tsv", sep="\t").set_index("variant")
+    summ = json.loads((cell / "qc/summary.json").read_text())
+
+    # Standard curve applied to sortseq using linear fit!
+    assert summ["standard_curve"]["applied"] is True
+    assert summ["standard_curve"]["fit"] == "linear"
+    assert vdf.loc["WT", "std_score_mean"] == pytest.approx(1.0, abs=0.05)
+    assert vdf.loc["Q20*", "std_score_mean"] == pytest.approx(0.0, abs=0.05)
+    assert vdf.loc["A10V", "std_score_mean"] == pytest.approx(0.5, abs=0.05)
+
+    # Gain correction explicitly refused on sortseq scale!
+    assert all("incompatible score scale" in g["status"] for g in summ["gain_correction"])
+
+
+def test_growth_auto_dispatch_2tp_and_3tp(tmp_path: Path):
+    """Verify `assay=growth` auto-dispatches 2 channels -> enrich2_ratio and >=3 -> enrich2_wls."""
+    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore_lite.maps import load_registry
+    from seqtoscore_lite.pipeline import run_pipeline
+
+    bcs = [("ACGTACGTACGTACGT", "WT"), ("GGGGCCCCAAAATTTT", "M918T"), ("CGTACGTACGTACGTA", "W50*")]
+    map_csv = tmp_path / "g.csv"
+    map_csv.write_text(
+        "barcode,aaChanges,size\n" + "\n".join(f"{b},{v},10" for b, v in bcs) + "\n",
+        encoding="utf-8",
+    )
+
+    def write_se(name: str, cnts: dict[str, int]) -> Path:
+        recs, idx = [], 0
+        for bc, n in cnts.items():
+            for _ in range(n):
+                idx += 1
+                recs.append((f"g{idx}", bc, "I" * 16))
+        p = tmp_path / f"{name}.fastq.gz"
+        _write_fq_gz(p, recs)
+        return p
+
+    # 3-timepoint growth timecourse: TP0, TP1, TP4 (auto-inferred t=[0, 1, 4] -> enrich2_wls!)
+    p_tp0 = write_se("tp0", {"ACGTACGTACGTACGT": 100, "GGGGCCCCAAAATTTT": 100, "CGTACGTACGTACGTA": 100})
+    p_tp1 = write_se("tp1", {"ACGTACGTACGTACGT": 100, "GGGGCCCCAAAATTTT": 141, "CGTACGTACGTACGTA": 60})
+    p_tp4 = write_se("tp4", {"ACGTACGTACGTACGT": 100, "GGGGCCCCAAAATTTT": 400, "CGTACGTACGTACGTA": 15})
+
+    manifest = tmp_path / "m_wls.csv"
+    manifest.write_text(
+        "library,assay,condition,replicate,channel,run_id,r1\n"
+        f"lib1,growth,timecourse,1,TP0,r1,{p_tp0.name}\n"
+        f"lib1,growth,timecourse,1,TP1,r1,{p_tp1.name}\n"
+        f"lib1,growth,timecourse,1,TP4,r1,{p_tp4.name}\n"
+        f"lib1,growth,endpoint,1,input,r1,{p_tp0.name}\n"
+        f"lib1,growth,endpoint,1,selected,r1,{p_tp4.name}\n",
+        encoding="utf-8",
+    )
+    reg = load_registry([("lib1", map_csv)])
+    cfg = PipelineConfig(
+        extract=ExtractConfig(mode="single_end", orientation="fwd", barcode_len=16),
+        filters=FilterConfig(min_count=10, min_mean_barcodes=1.0, outlier_enabled=False),
+    )
+    ws = tmp_path / "ws_growth"
+    run_pipeline(load_manifest(manifest, data_dir=tmp_path), reg, [("lib1", map_csv)], None, cfg, ws, cpus=1, skip_qc=True)
+
+    s_wls = json.loads((ws / "scores/lib1__growth__timecourse/qc/summary.json").read_text())
+    s_rat = json.loads((ws / "scores/lib1__growth__endpoint/qc/summary.json").read_text())
+    assert s_wls["scorer_metadata"]["scorer"] == "enrich2_wls"
+    assert s_wls["scorer_metadata"]["timepoints"] == [0.0, 1.0, 4.0]
+    assert s_wls["error_model"] == "enrich2_rml"
+    assert s_rat["scorer_metadata"]["scorer"] == "enrich2_ratio"
+    assert s_rat["error_model"] == "enrich2_rml"
+
+    df_wls = pd.read_csv(ws / "scores/lib1__growth__timecourse/variant_scores.tsv", sep="\t").set_index("variant")
+    assert df_wls.loc["WT", "score_mean"] == 0.0
+    assert df_wls.loc["M918T", "score_mean"] == pytest.approx(np.log(4.0), abs=0.05)
+    assert df_wls.loc["W50*", "score_mean"] < -1.5
+
+
+def test_canonical_assay_presets_and_legacy_aliases():
+    cfg = PipelineConfig()
+    assert cfg.get_assay_config("labelseq_activity").scorer == "ratio"
+    assert cfg.get_assay_config("labelseq_abundance").numerator == "Flag"
+    assert cfg.get_assay_config("labelseq_interaction").numerator == "Strep"
+    assert cfg.get_assay_config("sortseq").scorer == "weighted_bin"
+    assert cfg.get_assay_config("growth").scorer == "enrich2"
+    assert cfg.get_assay_config("count_only").scorer == "count_only"
+    # Legacy aliases resolve transparently
+    assert cfg.get_assay_config("activity").numerator == "pEM1"
+    assert cfg.get_assay_config("abundance").denominator == "HT"
+    assert cfg.get_assay_config("vampseq").scorer == "weighted_bin"
+    assert cfg.get_assay_config("growth_wls").scorer == "enrich2"
+
 
 

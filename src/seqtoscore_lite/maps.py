@@ -98,6 +98,24 @@ class BarcodeRegistry:
             return {revcomp(b) for b in bcs}
         return set(bcs)
 
+    def assigned_standards_for(self, assay: str) -> dict[str, float]:
+        """Look up assigned standard values for any assay (supports aliases and generic `*` column)."""
+        if not self.standards_assigned:
+            return {}
+        key = assay.strip().lower()
+        cands = [key]
+        if key.startswith("labelseq_"):
+            cands.append(key[len("labelseq_") :])
+        else:
+            cands.append(f"labelseq_{key}")
+        if key in ("sortseq", "vampseq", "multistep"):
+            cands.extend(["sortseq", "vampseq", "multistep"])
+        cands.append("*")
+        for c in cands:
+            if c in self.standards_assigned and self.standards_assigned[c]:
+                return self.standards_assigned[c]
+        return {}
+
     def build_lookup(
         self,
         *,
@@ -336,11 +354,13 @@ def load_standards(path: Path) -> tuple[pd.DataFrame, dict[str, dict[str, float]
             if assay and pd.notna(val):
                 assigned_by_assay.setdefault(assay, {})[nm] = float(val)
     else:
-        # Wide format: <assay>_assigned or assigned_<assay> columns
+        # Wide format: <assay>_assigned, assigned_<assay>, or generic assigned / assigned_value
         for col in df.columns:
             cl = col.lower()
             assay_name = None
-            if cl.endswith("_assigned"):
+            if cl in ("assigned", "assigned_value"):
+                assay_name = "*"
+            elif cl.endswith("_assigned"):
                 assay_name = cl[: -len("_assigned")]
             elif cl.startswith("assigned_"):
                 assay_name = cl[len("assigned_") :]

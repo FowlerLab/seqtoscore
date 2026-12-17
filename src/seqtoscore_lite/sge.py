@@ -7,15 +7,15 @@ import re
 import sys
 from pathlib import Path
 
-from labelseq_lite.config import SampleEntry, sanitize_key
+from seqtoscore_lite.config import SampleEntry, sanitize_key
 
 
 def _default_cli_cmd() -> str:
-    """Resolve the active venv's labelseq-lite binary if present, else `uv run labelseq-lite`."""
-    cand = Path(sys.executable).resolve().parent / "labelseq-lite"
+    """Resolve the active venv's seqtoscore-lite binary if present, else `uv run seqtoscore-lite`."""
+    cand = Path(sys.executable).resolve().parent / "seqtoscore-lite"
     if cand.exists():
         return str(cand)
-    return "uv run labelseq-lite"
+    return "uv run seqtoscore-lite"
 
 
 def write_sge_scripts(
@@ -33,7 +33,7 @@ def write_sge_scripts(
     h_rt_count: str = "02:00:00",
     h_rt_score: str = "01:00:00",
     cpus_count: int = 1,
-    job_prefix: str = "labelseq",
+    job_prefix: str = "s2s",
     project: str | None = None,
     cli_bin: str | None = None,
 ) -> dict[str, Path]:
@@ -134,18 +134,23 @@ def _guess_metadata_from_sample_name(name: str) -> tuple[str, str, int, str]:
     low = s.lower()
 
     # Channel & assay
-    if "pem1" in low or "perk" in low:
-        assay, channel = "activity", "pEM1"
+    m_bin = re.search(r"(?:^|[_\s-])(q[1-4]|bin[1-4])(?:[_\s-]|$)", low)
+    if m_bin:
+        tok = m_bin.group(1)
+        q_num = tok[-1]
+        assay, channel = "sortseq", f"Q{q_num}"
+    elif "pem1" in low or "perk" in low:
+        assay, channel = "labelseq_activity", "pEM1"
     elif "e40" in low:
-        assay, channel = "activity", "E40"
+        assay, channel = "labelseq_activity", "E40"
     elif "strep" in low:
-        assay, channel = "interaction", "Strep"
+        assay, channel = "labelseq_interaction", "Strep"
     elif "halo" in low or re.search(r"(?:^|[_\s-])ht(?:[_\s-]|$|\d)", low):
-        assay, channel = "abundance", "HT"
+        assay, channel = "labelseq_abundance", "HT"
     elif "flag" in low:
-        assay, channel = "abundance", "Flag"
+        assay, channel = "labelseq_abundance", "Flag"
     else:
-        assay, channel = "abundance", "UNKNOWN"
+        assay, channel = "labelseq_abundance", "UNKNOWN"
 
     # Replicate number (e.g., _1, rep2, R3, Flag 1)
     rep = 1

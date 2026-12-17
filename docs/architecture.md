@@ -2,12 +2,13 @@
 
 ## 1. Two-Stage Immutable Cache Design
 
-`labelseq-lite` deliberately splits heavy I/O from fast statistical math:
+`seqtoscore-lite` deliberately splits heavy FASTQ I/O from fast statistical math:
 
 1. **Stage 1 (`count`) — assay-agnostic, embarrassingly parallel, immutable:**
-   - Each FASTQ pair (or single-end FASTQ) is counted independently against the loaded barcode registry (`library_maps` + `standards.csv`).
+   - Each unique FASTQ pair (or single-end FASTQ) is counted independently against the loaded barcode registry (`library_maps` + optional `standards.csv`).
    - Cache entries (`counts/<sample_id>.counts.tsv.gz` + `.qc.json`) are keyed by a SHA-256 signature of `(FASTQ sizes/mtimes, target_libraries, ExtractConfig, registry_fingerprint)` and written atomically via PID-scoped temp file + `os.replace()` for NFS/SGE safety.
-   - Re-running after adding a new sequencing run only counts the newly added FASTQs.
+   - Re-running after adding a new sequencing run only counts the newly added FASTQs; identical `sample_id`s referencing a shared control (`NOBlocker`, `TP0`) across multiple conditions are counted **once** and reused.
+   - Mixed-orientation manifests (e.g., `fwd` gDNA denominator paired with `revcomp` cDNA Halo numerator) resolve orientation per sample automatically when `orientation: auto` or via the optional `orientation` manifest column.
 2. **Stage 2 (`score`) — pure math, always recomputed from scratch (~1–3 s):**
    - Combines cached counts per `(library, assay, condition)`.
    - When `merge_mode=sum`, raw counts for the same `(replicate, channel)` are summed across runs **before** applying `min_count`, rescuing low-depth barcodes from deeper re-sequencing.
@@ -15,7 +16,7 @@
 
 ## 2. Native Paired-End Q-Score Consensus Merger (No PEAR)
 
-Real NextSeq 2000 `2×16 bp` and `2×25 bp` LABEL-seq runs frequently exhibit elevated error rates or `N` calls (`#`, Q2) in R1 cycles 1–2 while `revcomp(R2)` carries clean Q34 (`C`) bases at those exact coordinates.
+Real NextSeq 2000 `2×16 bp`, `2×18 bp`, and `2×25 bp` barcode runs frequently exhibit elevated error rates or `N` calls (`#`, Q2) in early R1 cycles while `revcomp(R2)` carries clean high-Q bases at those exact coordinates.
 
 `extract.py` implements four extraction modes auto-selected by `probe.py`:
 - `direct_overlap` & `fixed_offset`: vectorized NumPy byte-matrix consensus across 100k-read chunks. Agreeing bases boost Phred Q (`min(93, q1 + q2)`); disagreements select the strictly higher-Q non-`N` base; equal-Q disagreements are rejected when `reject_equal_q_conflict=true`.
@@ -25,8 +26,25 @@ Real NextSeq 2000 `2×16 bp` and `2×25 bp` LABEL-seq runs frequently exhibit el
 
 ## 3. Pluggable Scoring & Error-Model Registries
 
-To support future assay modalities (e.g., FACS multi-bin sorting, selection timecourses) and alternative uncertainty models (barcode-level bootstrap, Enrich2-style empirical Bayes) without refactoring:
+### Scorers (`scoring/scorers.py` via `register_scorer`)
 
-- **`scoring/scorers.py` (`register_scorer`):** implements `Scorer.score(barcode_df, assay_cfg, filter_cfg, rep_ids) -> ScoreResult`. Ships with `RatioScorer` (`name="ratio"`), which computes depth-invariant per-barcode frequency-space ratios (`freq_num / freq_denom`), masks outlier barcodes, normalizes per replicate to WT (`WT = 1.0`), and attaches Option-B pre-filter raw counts & frequencies per replicate per channel.
-- **`scoring/error_models.py` (`register_error_model`):** implements `ErrorModel.compute(variant_df, score_cols, *, prefix, alpha, barcode_df, barcode_score_cols) -> DataFrame`. Invoked identically on both `wt_score_1..k` and `std_score_1..k` so both score tracks receive consistent mean/SD/SE/CI columns. Ships with `ReplicateTErrorModel` (`name="replicate_t"`).
-- **`scoring/calibration.py`:** parameterized optional modules matching Simon et al. (2026) — covariance-based replicate gain correction, standard-curve regression (`through_origin` or `linear`), synonymous percentile classification, empty-vector bootstrap DN threshold, and auditable C-terminal truncation / junction exclusion.
+| Scorer | Canonical Assay Preset(s) | Aggregation Level | Math Summary |
+| :--- | :--- | :--- | :--- |
+| `ratio` | `labelseq_activity`, `labelseq_abundance`, `labelseq_interaction` | **Barcode → Variant** | Computes per-barcode `freq(num) / freq(den)` (requiring both channels ≥ `min_count`), flags outlier barcodes, normalizes per rep to WT=1 (fallback `synonymous`), then aggregates barcodes → variant (`mean`/`median`). |
+| `weighted_bin` | `sortseq` | **Barcode → Variant** | Requires total count across all bins ≥ `min_count` (preserving 0s in extreme bins), depth-normalizes each bin, computes per-barcode $\sum w_b f_b / \sum f_b$ (default uniform `[0.25, 0.50, 0.75, 1.00]`), flags outliers, scales per rep to WT=1 & nonsense=0 (`wt_nonsense`), then aggregates barcodes → variant. |
+| `enrich2` *(auto)* | `growth` | **Variant summed counts** | Auto-dispatches **2 channels → `enrich2_ratio`** (Rubin et al., 2017 log-ratio + `+0.5` pseudocount + exact Poisson SE) and **≥3 timepoints → `enrich2_wls`** (vectorized WLS slope on $x = t / \max(t)$ + exact `SE_slope`). Filters collisions & outlier barcodes, then sums passing counts per variant (exact Enrich2 behavior). |
+| `count_only` | `count_only` | **Variant summed counts** | Aggregates raw counts & Option-B frequencies per channel/replicate with full LUT/missense coverage QC HTML and no score transformation. |
+
+### Error Models (`scoring/error_models.py` via `register_error_model`)
+- `replicate_t`: unweighted replicate mean, sample SD, SEM, and two-sided Student's *t* 95% CI.
+- `enrich2_rml`: Demidenko (2013) / Enrich2 restricted maximum-likelihood random-effects meta-analysis combining per-replicate `(score_r, se_r^2)` into inverse-variance weighted $\hat{\beta}_{\text{ML}}$, SE, and normal 95% CI.
+- `error.model: auto` *(default)* automatically selects `enrich2_rml` when per-replicate SEs are emitted (`enrich2*`) and `replicate_t` otherwise.
+
+### Calibration & Post-Scoring (`scoring/calibration.py`)
+- **Universal standard-curve calibration (`std_score_*`):** Works for **any** score-producing assay (`labelseq_*`, `sortseq`/VAMP-seq, `growth`) when `standards.csv` supplies assigned values. With `standard_curve_fit: auto`, fits through the origin (`y = m·x`) on strictly positive ratio scales and linear (`y = m·x + b`) on zero-anchored (`sortseq`) or log-space (`enrich2`) scales.
+- **Scale-guarded replicate gain correction:** Covariance-based `log10` gain correction only runs on strictly positive ratio scales (`supports_gain_correction=True`) and explicitly skips `sortseq` (`wt_nonsense`) and `enrich2` (`log`) scores.
+- **Synonymous classification, EV bootstrap threshold, and C-term truncation exclusion:** Auditable rules matching Simon et al. (2026).
+
+## 4. Map-Free Library Barcode Diversity QC (`barcode_qc.py`)
+
+For pre-PacBio libraries with no barcode-variant map, `seqtoscore-lite barcode-qc` reuses the exact vectorized PE Q-score consensus extractor, applies 1-bp Hamming directional error-cloud collapse (`c_parent ≥ 2·c_child − 1`), and reports unique real barcodes, Chao1 richness, Good-Turing coverage, uniformity (P90/P10, Gini), and analytical rarefaction curves.

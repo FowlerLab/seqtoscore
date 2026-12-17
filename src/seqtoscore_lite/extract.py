@@ -10,8 +10,8 @@ from typing import Iterator
 import numpy as np
 from isal import igzip
 
-from labelseq_lite.config import ExtractConfig
-from labelseq_lite.maps import BarcodeTarget
+from seqtoscore_lite.config import ExtractConfig
+from seqtoscore_lite.maps import BarcodeTarget
 
 # Lookup table for ASCII DNA reverse-complement in uint8 NumPy arrays
 _RC_LUT = np.arange(256, dtype=np.uint8)

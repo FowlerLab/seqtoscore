@@ -10,9 +10,9 @@ from typing import Any
 
 import yaml
 
-# Canonical assay defaults (easily overridden or extended in config.yaml)
+# Canonical assay presets (easily overridden or extended in config.yaml)
 DEFAULT_ASSAYS: dict[str, dict[str, Any]] = {
-    "activity": {
+    "labelseq_activity": {
         "numerator": "pEM1",
         "denominator": "E40",
         "numerator_aliases": ["pem1", "pERK"],
@@ -22,7 +22,7 @@ DEFAULT_ASSAYS: dict[str, dict[str, Any]] = {
         "barcode_agg": "mean",
         "exclude_truncating": False,
     },
-    "abundance": {
+    "labelseq_abundance": {
         "numerator": "Flag",
         "denominator": "HT",
         "numerator_aliases": ["FLAG", "flag"],
@@ -32,7 +32,7 @@ DEFAULT_ASSAYS: dict[str, dict[str, Any]] = {
         "barcode_agg": "mean",
         "exclude_truncating": False,
     },
-    "interaction": {
+    "labelseq_interaction": {
         "numerator": "Strep",
         "denominator": "Flag",
         "numerator_aliases": ["strep", "STREP"],
@@ -54,34 +54,12 @@ DEFAULT_ASSAYS: dict[str, dict[str, Any]] = {
         "barcode_agg": "mean",
         "exclude_truncating": False,
     },
-    "vampseq": {
-        "channels": ["Q1", "Q2", "Q3", "Q4"],
-        "bin_weights": [0.25, 0.50, 0.75, 1.00],
-        "channel_aliases": {
-            "bin1": "Q1", "bin2": "Q2", "bin3": "Q3", "bin4": "Q4",
-            "b1": "Q1", "b2": "Q2", "b3": "Q3", "b4": "Q4",
-        },
-        "scorer": "weighted_bin",
-        "normalize_to": "wt_nonsense",
-        "barcode_agg": "mean",
-        "exclude_truncating": False,
-    },
     "growth": {
         "numerator": "selected",
         "denominator": "input",
-        "numerator_aliases": ["TPn", "TP4", "T1", "Halo", "HT", "treated", "out"],
-        "denominator_aliases": ["TP0", "T0", "gDNA", "control", "NOBlocker", "in"],
-        "scorer": "enrich2_ratio",
-        "logr_method": "wt",
-        "pseudocount": 0.5,
-        "normalize_to": "wt",
-        "barcode_agg": "mean",
-        "exclude_truncating": False,
-    },
-    "growth_wls": {
-        "channels": ["TP0", "TP1", "TP2"],
-        "timepoints": [0.0, 1.0, 2.0],
-        "scorer": "enrich2_wls",
+        "numerator_aliases": ["TPn", "T1", "Halo", "HT", "treated", "out"],
+        "denominator_aliases": ["T0", "gDNA", "control", "NOBlocker", "in"],
+        "scorer": "enrich2",  # auto-dispatches: 2 channels -> enrich2_ratio; >=3 -> enrich2_wls
         "logr_method": "wt",
         "pseudocount": 0.5,
         "normalize_to": "wt",
@@ -94,6 +72,16 @@ DEFAULT_ASSAYS: dict[str, dict[str, Any]] = {
         "barcode_agg": "mean",
         "exclude_truncating": False,
     },
+}
+
+# Backwards-compatible short/legacy assay aliases resolved transparently in get_assay_config()
+ASSAY_ALIASES: dict[str, str] = {
+    "activity": "labelseq_activity",
+    "abundance": "labelseq_abundance",
+    "interaction": "labelseq_interaction",
+    "vampseq": "sortseq",
+    "multistep": "sortseq",
+    "growth_wls": "growth",
 }
 
 
@@ -160,7 +148,7 @@ class AssayConfig:
     channel_aliases: dict[str, str] = field(default_factory=dict)
     bin_weights: list[float] = field(default_factory=list)
     timepoints: list[float] = field(default_factory=list)
-    scorer: str = "ratio"  # "ratio" | "weighted_bin" | "enrich2_ratio" | "enrich2_wls" | "count_only"
+    scorer: str = "ratio"  # "ratio" | "weighted_bin" | "enrich2" | "enrich2_ratio" | "enrich2_wls" | "count_only"
     normalize_to: str = "wt"  # "wt" | "synonymous" | "wt_nonsense" | "none"
     logr_method: str = "wt"  # "wt" | "complete" | "full" (Enrich2 scorers)
     pseudocount: float = 0.5  # Enrich2 log-ratio pseudocount
@@ -242,7 +230,7 @@ class FilterConfig:
 class ErrorConfig:
     """Uncertainty / confidence interval estimation configuration."""
 
-    model: str = "replicate_t"
+    model: str = "auto"  # "auto" (enrich2_rml when per-rep SEs exist, else replicate_t) | "replicate_t" | "enrich2_rml"
     alpha: float = 0.05  # 95% CI
 
 
@@ -251,7 +239,7 @@ class CalibrationConfig:
     """Optional standardization, gain correction, classification, and negative-control thresholds."""
 
     standard_curve_enabled: str = "auto"  # "auto" | "true" | "false"
-    standard_curve_fit: str = "through_origin"  # "through_origin" | "linear"
+    standard_curve_fit: str = "auto"  # "auto" (through_origin for positive ratios, linear for sortseq/log) | "through_origin" | "linear"
     skip_standard_curve: list[dict[str, str]] = field(default_factory=list)
     gain_correction_enabled: str = "false"  # "false" | "auto"
     gain_max_dev_log2: float = 0.5
@@ -272,7 +260,7 @@ class CalibrationConfig:
 
 @dataclass
 class PipelineConfig:
-    """Top-level configuration for a labelseq-lite run."""
+    """Top-level configuration for a seqtoscore-lite run."""
 
     identity_mode: str = "canonical_protein"  # "canonical_protein" | "raw"
     extract: ExtractConfig = field(default_factory=ExtractConfig)
@@ -297,16 +285,25 @@ class PipelineConfig:
         for k, v in self.assays.items():
             if k.lower() == key:
                 return v
+        canon = ASSAY_ALIASES.get(key)
+        if canon:
+            for k, v in self.assays.items():
+                if k.lower() == canon:
+                    return v
         raise KeyError(
-            f"Unknown assay {assay!r}. Define its numerator/denominator channels under 'assays:' in config.yaml."
+            f"Unknown assay {assay!r}. Built-in assays: {sorted(DEFAULT_ASSAYS)}. "
+            "Or define custom channels under 'assays:' in config.yaml."
         )
 
     def should_skip_standard_curve(self, library: str, assay: str) -> bool:
         lib_l, assay_l = library.lower(), assay.lower()
+        assay_cands = {assay_l, ASSAY_ALIASES.get(assay_l, assay_l)}
+        if assay_l.startswith("labelseq_"):
+            assay_cands.add(assay_l[len("labelseq_") :])
         for item in self.calibration.skip_standard_curve:
             if (
                 str(item.get("library", "")).lower() == lib_l
-                and str(item.get("assay", "")).lower() == assay_l
+                and str(item.get("assay", "")).lower() in assay_cands
             ):
                 return True
         return False

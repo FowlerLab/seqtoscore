@@ -1,118 +1,106 @@
 # AGENTS.md — Guide for AI Coding & Research Agents
 
-This file provides practical instructions for AI agents (Antigravity, Claude Code, Codex, Cursor, etc.) running or extending **`labelseq-lite`** on behalf of users.
+This file provides practical instructions for AI agents (Antigravity, Claude Code, Codex, Cursor, etc.) running or extending **`seqtoscore-lite`** on behalf of users.
 
 ## 1. What This Repo Does
 
-`labelseq-lite` is a fast, cross-platform Python + native-wheel barcode counting and variant scoring pipeline for **LABEL-seq** (Simon et al., *Nature Methods* 2025; Simon et al., 2026), built as the downstream sibling of [`subassembly_lite`](https://github.com/FowlerLab/subassembly_lite).
+`seqtoscore-lite` is a fast, cross-platform Python + native-wheel barcode counting and variant scoring pipeline for **LABEL-seq**, **FACS sort-seq (VAMP-seq / MultiSTEP)**, **growth & selection assays (Enrich2)**, and **map-free library barcode QC**, built as the downstream sibling of [`subassembly_lite`](https://github.com/FowlerLab/subassembly_lite).
 
-- **Scope:** Demuxed short-read FASTQs (paired-end or single-end) + `subassembly_lite` barcode-variant map(s) + optional `standards.csv` → cached per-FASTQ barcode counts → per-variant `WT_score` (+ CI) and `Standard_score` (+ CI), full barcode audit table, and self-contained `qc_report.html`.
+- **Scope:** Demuxed short-read FASTQs (paired-end or single-end) + `subassembly_lite` / `pacybara` barcode-variant map(s) + optional `standards.csv` → cached per-FASTQ barcode counts → per-variant primary `score_*` (+ CI) and optional standardized `std_score_*` (+ CI), full barcode audit table, and self-contained `qc_report.html`.
 - **Zero external CLI dependencies:** Do **not** introduce shell calls to `pear`, `bowtie2`, `samtools`, `Rscript`, Conda, or Docker. Everything runs inside `uv` via pure Python + PyPI wheels (`isal`, `numpy`, `pandas`, `scipy`, `matplotlib`, `pyyaml`, `click`).
 
 ## 2. Repository Map
 
 ```text
-labelseq-lite/
-├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (labelseq-lite)
-├── src/labelseq_lite/
-│   ├── cli.py                           # Click CLI: probe, count, score, run, import-sheet, sge-script
-│   ├── config.py                        # Manifest & YAML config dataclasses + loaders
-│   ├── maps.py                          # Multi-map subassembly_lite loader + separate standards.csv + collisions
+seqtoscore-lite/
+├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (seqtoscore-lite)
+├── src/seqtoscore_lite/
+│   ├── cli.py                           # Click CLI: probe, count, score, run, barcode-qc, import-sheet, sge-script
+│   ├── config.py                        # Manifest & YAML config dataclasses + canonical assay presets
+│   ├── maps.py                          # Multi-map subassembly_lite/pacybara loader + universal standards.csv
 │   ├── identity.py                      # Canonical protein-level variant identity (Simon et al. 2026) or raw
 │   ├── extract.py                       # Native PE Q-score consensus merger & flank/offset/SE extractor (no PEAR)
 │   ├── probe.py                         # Offline FASTQ probe (PE/SE, orientation, offsets, flanks, Q-scale)
 │   ├── count.py                         # Stage 1: streaming FASTQ -> atomic immutable .counts.tsv.gz + .qc.json
+│   ├── barcode_qc.py                    # Map-free library barcode diversity QC (PE consensus + 1-bp collapse)
 │   ├── scoring/
 │   │   ├── filters.py                   # Collisions, min_count, min_freq, outlier barcodes
-│   │   ├── scorers.py                   # Pluggable Scorer registry (ships with `ratio`)
-│   │   ├── error_models.py              # Pluggable ErrorModel registry (ships with `replicate_t`)
-│   │   └── calibration.py               # Standard curve, gain correction, syn classification, EV bootstrap, exclusions
+│   │   ├── scorers.py                   # Pluggable Scorer registry: ratio, weighted_bin, enrich2 (auto/ratio/wls), count_only
+│   │   ├── error_models.py              # Pluggable ErrorModel registry: replicate_t, enrich2_rml
+│   │   └── calibration.py               # Universal standard curve, guarded gain correction, classification, EV bootstrap, exclusions
 │   ├── qc.py                            # Lazy Matplotlib QC plots, summary.json, qc_report.html
 │   ├── sge.py                           # SGE array-job generator + messy lab pooling-sheet importer
 │   └── pipeline.py                      # End-to-end orchestration (Stage 1 cache + Stage 2 scoring)
 ├── tests/
-│   └── test_labelseq_lite.py            # Fast deterministic unit + end-to-end tests
+│   └── test_seqtoscore_lite.py          # Fast deterministic unit + end-to-end tests
 └── docs/
     ├── usage.md                         # Input schemas, CLI reference, outputs, troubleshooting
-    └── architecture.md                  # Two-stage cache model, PE Q-score rescue, pluggable scoring/CIs
+    ├── architecture.md                  # Two-stage cache model, aggregation levels, pluggable scoring/CIs
+    ├── agentic_manifest_workflow.md     # Shared cluster layout + interview & pre-launch confirmation gate
+    └── pipeline_notes_spec.md           # Sample-sheet pipeline_notes specification
 ```
 
-## 3. Essential Commands
+## 3. Canonical Assay Presets & Scoring Modes
+
+- **`labelseq_activity`** (`ratio`, `pEM1 / E40`, `normalize_to=wt`, `replicate_t`)
+- **`labelseq_abundance`** (`ratio`, `Flag / HT`, `normalize_to=wt`, `replicate_t`)
+- **`labelseq_interaction`** (`ratio`, `Strep / Flag`, `normalize_to=wt`, `replicate_t`)
+- **`sortseq`** (`weighted_bin`, `Q1..Q4` uniform `[0.25, 0.50, 0.75, 1.00]`, `normalize_to=wt_nonsense`, `replicate_t`)
+- **`growth`** (`enrich2` auto-dispatch: 2 channels → `enrich2_ratio`, ≥3 timepoints → `enrich2_wls`; `enrich2_rml` meta-analysis)
+- **`count_only`** (`count_only`, raw summed counts & frequencies + LUT coverage QC)
+- **`barcode-qc`** (top-level CLI subcommand for map-free pre-PacBio library barcode diversity QC)
+
+**Aggregation levels (explicitly documented for users):**
+- `ratio` and `weighted_bin` score each **barcode** first, flag outlier barcodes, then aggregate (`mean`/`median`) barcodes → variant.
+- `enrich2` (`enrich2_ratio` / `enrich2_wls`) filters collisions & outlier barcodes, then **sums counts per variant** and computes Enrich2 log-ratios/WLS + exact Poisson/WLS SEs at variant level (matching Rubin et al., 2017).
+
+## 4. Essential Commands
 
 Always run through `uv` (set `MPLCONFIGDIR=/tmp/mpl_cache` in sandboxed environments):
 
 ```bash
-# Sync environment (including pytest)
 uv sync --extra dev
-
-# Run test suite (~2 seconds)
 MPLCONFIGDIR=/tmp/mpl_cache uv run pytest -v
 
-# 1. Probe one sample FASTQ pair against barcode map(s) + standards.csv to draft config.yaml
-uv run labelseq-lite probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
+# Probe representative FASTQ pair against barcode map(s) + optional standards.csv
+uv run seqtoscore-lite probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
   --map araf_nterm=ARAF_clusters_transl_softfilter.csv.gz \
-  --standards standards.csv \
-  --write-config config.yaml
+  --standards standards.csv --write-config config.yaml
 
-# 2. Smoke-test on first 100k reads per FASTQ
-MPLCONFIGDIR=/tmp/mpl_cache uv run labelseq-lite run manifest.csv \
-  --config config.yaml --workspace results/smoke --max-reads 100000 --skip-qc
-
-# 3. Full local run (incremental: skips already-counted FASTQs, recomputes scoring fresh)
-MPLCONFIGDIR=/tmp/mpl_cache uv run labelseq-lite run manifest.csv \
+# Run end-to-end (incremental Stage 1 cache + fresh Stage 2 scoring)
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite run manifest.csv \
   --config config.yaml --workspace results/araf --cpus 6
 
-# 4. Re-score after tweaking config.yaml (takes ~1-2 seconds, reuses counts/ cache!)
-MPLCONFIGDIR=/tmp/mpl_cache uv run labelseq-lite score manifest.csv \
+# Re-score instantly from cached counts
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite score manifest.csv \
   --config config.yaml --workspace results/araf
+
+# Map-free library barcode diversity QC
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite barcode-qc \
+  --manifest barcode_qc_manifest.csv --data-dir fastqs/ --output-dir results/bqc --cpus 4
 ```
 
-## 4. Workflow A: Running Locally (or Smoke-Testing Before Cluster Submission)
+## 5. Agentic Manifest Interview & Cluster Execution (UW GS SGE)
 
-1. **Validate inputs first:** Confirm the user has (a) `manifest.csv` (or run `labelseq-lite import-sheet` on an exported Google Sheet tab), (b) one or more `subassembly_lite` maps, and (c) optional `standards.csv`.
-2. **Always run `probe` on one FASTQ pair first:**
-   - Check `library_hit_rate` (healthy runs are typically 65–95%). If `< 30%`, STOP and check whether the wrong map, wrong flanking sequence, or low-Q sequencing run was supplied.
-   - Check `pos_mismatch_rates` — NextSeq 2000 `2×16 bp` / `2×25 bp` runs frequently have elevated errors or `N`s in R1 cycles 1–2 that paired-end Q-score consensus rescues cleanly.
-   - Check `library_orientation_hits` vs. `standards_orientation_hits` independently—library maps from PacBio are often `revcomp` relative to Illumina reads, while lab `standards.csv` tables may already be in read (`fwd`) orientation.
-   - Check `cross_library_collisions` and `standards_library_collisions`.
-3. **Smoke-test with `--max-reads 100000 --skip-qc`** before launching a multi-hundred-million-read run.
-4. **Run full `count` + `score`** and inspect `<workspace>/scores/<cell>/qc/summary.json` and `qc/qc_report.html`. Report:
-   - Per-FASTQ mapping rate & R1 rescue rate
-   - Scored vs. excluded variant counts
-   - Pairwise replicate Pearson *r* / Spearman *ρ*
-   - Standard-curve slopes & *R²* (if `standards.csv` supplied)
-   - Gain correction triggers (if enabled)
-
-## 5. Workflow B: Agentic Manifest Interview & Cluster Execution (UW GS SGE)
-
-See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the full shared cluster layout (`raw_data/`, `reference_data/labelseq/`, `pipeline_outputs/LABELSEQ/<expt>/`), `pipeline_notes` conventions, and plain-language prompts for:
-- Starting a new experiment from `raw_data/Illumina/<run>` + `raw_data/PacBio/<run>`
-- Adding a new Illumina run to an existing experiment (`merge_mode=sum` or `separate_rep`)
-- Swapping in a new PacBio BC LUT (cache signature auto-invalidates cleanly)
+See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the shared cluster layout (`raw_data/`, `reference_data/`, `pipeline_outputs/{LABELSEQ,SORTSEQ,GROWTH,LibraryBuild}/<expt>/`) and plain-language prompts.
 
 ### Cluster Rules (Strict)
-- **Never write outside the user's approved target directory** (keep `uv`, caches, repo, SGE logs, and `pipeline_outputs/` strictly inside approved paths; treat `raw_data/` as strictly read-only).
-- **Never run heavy counting/scoring on a login node** (`nexus3`). Use **SGE (`qsub`)** array jobs (with `--project` if needed, e.g. `-P shendure_bbi`) or an allocated `qlogin` compute node.
+- **Never write outside the user's approved directories** (keep `uv`, caches, repo, SGE logs, and `pipeline_outputs/` strictly inside approved paths; treat `raw_data/` as strictly read-only).
+- **Never run heavy counting/scoring on a login node** (`nexus3`). Use **SGE (`qsub`)** array jobs or an allocated `qlogin` compute node.
 - **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`).
 
-1. **User authenticates once in their own terminal** (`ssh -MNf gs`).
-2. **Agent reads `raw_data/` sample sheets read-only** and runs the concise manifest interview (confirming only genuine ambiguities: `merge_mode`, condition names, C-term MCP tag, `standards.csv` version, BC LUT path).
-3. **Agent writes `<expt>/manifest.csv` and runs `probe`** on one FASTQ pair to generate `<expt>/config.yaml`.
-4. **Mandatory Pre-Launch Confirmation Gate:** Before launching any SGE jobs or local full runs, the agent **MUST** show the user a concise summary table of the final analyses to be run (experiment/output paths, matched BC LUTs, channels/conditions/replicates, scorer & normalization, key flags) and **offer to show the generated `manifest.csv` and `config.yaml`** for review, waiting for explicit user approval to launch.
-5. **Agent generates and submits SGE array jobs for Stage 1 (`count`) + `-hold_jid` Stage 2 (`score`):**
-   ```bash
-   ssh gs "cd <approved_dir> && \
-     uv run labelseq-lite sge-script <expt>/manifest.csv \
-       --map mylib=<bc_lut.csv.gz> --standards <standards_v1.csv> --config <expt>/config.yaml \
-       --workspace <expt> --output-dir <expt>/sge_jobs --project shendure_bbi && \
-     bash <expt>/sge_jobs/submit_all.sh"
-   ```
-5. **Monitor with `qstat`**, then inspect `<expt>/scores/<cell>/qc/summary.json` and `qc/qc_report.html` (which automatically copies and links the sibling `subassembly_lite` BC LUT QC report).
+### Interview & Launch Protocol
+1. **User authenticates once** (`ssh -MNf gs`).
+2. **Agent reads `raw_data/` sample sheets read-only** and runs a concise interview only for genuine ambiguities (missing channels/replicates, `merge_mode=sum` vs. `separate_rep`, condition labels, C-term MCP tag, `standards.csv` version, BC LUT path).
+3. **Agent drafts `<expt>/manifest.csv` and runs `probe`** on representative FASTQ pair(s) to draft `<expt>/config.yaml`.
+4. **Mandatory Pre-Launch Confirmation Gate:** Before submitting any SGE jobs or running full local scoring, the agent **MUST** show the user a concise summary table of the final analyses to be run (output paths, matched BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml`**, waiting for explicit user approval before launching.
+5. **Agent generates and submits SGE jobs** (`seqtoscore-lite sge-script` + `bash sge/submit_all.sh`), monitors with `qstat`, and reports QC metrics + links to `qc/qc_report.html`.
 
 ## 6. Critical Invariants
 
 - **Option B variant counts & frequencies:** `count_<ch>_j` and `freq_<ch>_j` in `variant_scores.tsv` are **pre-filter raw summed reads/frequencies** per variant per replicate per channel; exact per-barcode counts and filter flags live in `barcode_scores.tsv.gz`.
-- **Both score tracks are first-class:** `variant_scores.tsv` always emits `wt_score_*` (mean, SD, SE, CI) and `std_score_*` (mean, SD, SE, CI; `NaN` when no assigned standards are configured).
-- **Atomic cache writes:** Never write directly to `counts/<sample>.counts.tsv.gz`; always write to a PID-scoped `.tmp` file and `os.replace()` so concurrent SGE array jobs on NFS cannot corrupt shared cache files.
-- **Lazy Matplotlib import:** Keep `matplotlib` imported inside `generate_cell_qc()` in `qc.py`.
-- **Pluggable extensions:** New scorers register in `scoring/scorers.py` (`register_scorer`); new error/CI models register in `scoring/error_models.py` (`register_error_model`). Every bug fix or new scorer/error model must add a deterministic test in `tests/test_labelseq_lite.py` and pass `uv run pytest -v`.
+- **Unified score tracks:** `variant_scores.tsv` emits the primary assay track `score_*` (`score_1..k`, `score_mean`, `score_sd`, `score_se`, `score_ci_low`, `score_ci_high`, `score_n_reps`, plus `se_1..k` for Enrich2) and the universal standardized track `std_score_*` whenever `standards.csv` provides assigned values for the assay (works for LABEL-seq, `sortseq`/VAMP-seq, and `growth`).
+- **Gain correction scale guard:** Replicate covariance gain correction (`log10` transform) only runs on strictly positive ratio scales (`supports_gain_correction=True`); it is automatically skipped on `sortseq` (`wt_nonsense`) and `enrich2` (log-space) scores.
+- **Atomic cache writes:** Never write directly to `counts/<sample>.counts.tsv.gz`; always write to a PID-scoped `.tmp` file and `os.replace()`.
+- **Lazy Matplotlib import:** Keep `matplotlib` imported inside plotting functions (`qc.py`, `barcode_qc.py`).
+- **Pluggable extensions:** New scorers register via `register_scorer`; new error models register via `register_error_model`. Every bug fix or new mode must add a deterministic test in `tests/test_seqtoscore_lite.py` and pass `uv run pytest -v`.

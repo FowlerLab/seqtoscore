@@ -11,3 +11,4 @@ build/
 *.counts.tsv.gz
 output/
 work/
+reports/

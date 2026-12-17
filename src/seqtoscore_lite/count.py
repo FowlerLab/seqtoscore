@@ -13,15 +13,15 @@ from typing import Any
 
 from isal import igzip
 
-from labelseq_lite.config import ExtractConfig, SampleEntry
-from labelseq_lite.extract import (
+from seqtoscore_lite.config import ExtractConfig, SampleEntry
+from seqtoscore_lite.extract import (
     ExtractionStats,
     extract_barcodes_chunk,
     iter_fastq_chunks,
     rescue_1mm,
 )
-from labelseq_lite.maps import BarcodeRegistry, BarcodeTarget
-from labelseq_lite.probe import probe_fastq
+from seqtoscore_lite.maps import BarcodeRegistry, BarcodeTarget
+from seqtoscore_lite.probe import probe_fastq
 
 
 def _file_fingerprint(path: Path | None) -> dict[str, Any] | None:
@@ -254,7 +254,7 @@ def count_sample(
 
 def _count_worker(args: tuple) -> dict[str, Any]:
     sample, map_specs, standards_path, extract_cfg, cache_dir, force, max_reads = args
-    from labelseq_lite.maps import load_registry
+    from seqtoscore_lite.maps import load_registry
 
     reg = load_registry(map_specs, standards_path=standards_path)
     return count_sample(

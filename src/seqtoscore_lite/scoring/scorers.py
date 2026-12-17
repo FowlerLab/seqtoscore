@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
 
-from labelseq_lite.config import AssayConfig, FilterConfig
-from labelseq_lite.scoring.filters import apply_barcode_count_filters, flag_outlier_barcodes
+from seqtoscore_lite.config import AssayConfig, FilterConfig
+from seqtoscore_lite.scoring.filters import apply_barcode_count_filters, flag_outlier_barcodes
 
 
 @dataclass
@@ -22,6 +23,8 @@ class ScoreResult:
     channels: list[str]
     has_scores: bool = True
     se_col_prefix: str | None = None
+    score_scale: str = "linear"  # "linear" | "log" | "none"
+    supports_gain_correction: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -110,7 +113,7 @@ class RatioScorer:
         # Per-replicate reference normalization (WT = 1.0 by default)
         norm_mode = assay_cfg.normalize_to.lower()
         wt_normalizers: dict[int, float] = {}
-        wt_score_cols: list[str] = []
+        score_cols: list[str] = []
 
         if norm_mode == "wt":
             ref_mask = bc["variant_category"] == "WT"
@@ -125,7 +128,7 @@ class RatioScorer:
         syn_mask = bc["variant_category"] == "synonymous"
         for rep in rep_ids:
             r_col = f"ratio_{rep}"
-            s_col = f"wt_score_{rep}"
+            s_col = f"score_{rep}"
             if norm_mode == "none":
                 ref_mean = 1.0
             else:
@@ -137,12 +140,12 @@ class RatioScorer:
                 ref_mean = float(ref_vals.mean()) if len(ref_vals) > 0 else float("nan")
             wt_normalizers[rep] = ref_mean
             bc[s_col] = bc[r_col] / ref_mean if (np.isfinite(ref_mean) and ref_mean > 0) else np.nan
-            wt_score_cols.append(s_col)
+            score_cols.append(s_col)
 
         # Keep only non-collision barcodes for variant aggregation if drop_collisions=True
         bc_for_agg = bc[~bc["flag_collision"]] if filter_cfg.drop_collisions else bc
 
-        # Aggregate barcode-level ratios and WT-relative scores to variants
+        # Aggregate barcode-level ratios and normalized scores to variants
         agg_fn = "median" if assay_cfg.barcode_agg == "median" else "mean"
         grp = bc_for_agg.groupby("variant", sort=True)
 
@@ -154,14 +157,14 @@ class RatioScorer:
         v_ratios = grp[ratio_cols].agg(agg_fn)
         v_ratios["ratio_mean"] = v_ratios[ratio_cols].mean(axis=1)
 
-        v_scores = grp[wt_score_cols].agg(agg_fn)
-        # Preserve raw WT scores alongside (for transparency if gain correction runs later)
+        v_scores = grp[score_cols].agg(agg_fn)
+        # Preserve raw pre-gain-correction scores alongside for transparency
         v_raw_scores = v_scores.rename(
-            columns={f"wt_score_{r}": f"raw_wt_score_{r}" for r in rep_ids}
+            columns={f"score_{r}": f"raw_score_{r}" for r in rep_ids}
         )
 
         # Quantified barcode support per replicate and mean across replicates
-        q_counts = grp[wt_score_cols].count()
+        q_counts = grp[score_cols].count()
         q_counts.columns = [f"quant_barcodes_rep_{r}" for r in rep_ids]
         q_counts["mean_quant_barcodes"] = q_counts.mean(axis=1)
 
@@ -197,6 +200,9 @@ class RatioScorer:
             barcode_df=bc,
             rep_ids=rep_ids,
             channels=channels,
+            has_scores=True,
+            score_scale="linear",
+            supports_gain_correction=True,
             metadata={
                 "scorer": self.name,
                 "numerator": num,
@@ -349,10 +355,10 @@ class WeightedBinScorer:
         non_mask = bc["variant_category"] == "nonsense"
 
         norm_anchors: dict[str, dict[str, float | None]] = {}
-        wt_score_cols: list[str] = []
+        score_cols: list[str] = []
         for rep in rep_ids:
             r_col = f"ratio_{rep}"
-            s_col = f"wt_score_{rep}"
+            s_col = f"score_{rep}"
             wt_vals = bc.loc[wt_mask, r_col].dropna()
             syn_vals = bc.loc[syn_mask, r_col].dropna()
             non_vals = bc.loc[non_mask, r_col].dropna()
@@ -376,7 +382,7 @@ class WeightedBinScorer:
                 "wt_median": None if np.isnan(wt_med) else wt_med,
                 "nonsense_median": None if np.isnan(non_med) else non_med,
             }
-            wt_score_cols.append(s_col)
+            score_cols.append(s_col)
 
         bc_for_agg = bc[~bc["flag_collision"]] if filter_cfg.drop_collisions else bc
         agg_fn = "median" if assay_cfg.barcode_agg == "median" else "mean"
@@ -388,11 +394,11 @@ class WeightedBinScorer:
         v_tot_bc = grp["barcode"].size().rename("total_barcodes")
         v_ratios = grp[ratio_cols].agg(agg_fn)
         v_ratios["ratio_mean"] = v_ratios[ratio_cols].mean(axis=1)
-        v_scores = grp[wt_score_cols].agg(agg_fn)
+        v_scores = grp[score_cols].agg(agg_fn)
         v_raw_scores = v_scores.rename(
-            columns={f"wt_score_{r}": f"raw_wt_score_{r}" for r in rep_ids}
+            columns={f"score_{r}": f"raw_score_{r}" for r in rep_ids}
         )
-        q_counts = grp[wt_score_cols].count()
+        q_counts = grp[score_cols].count()
         q_counts.columns = [f"quant_barcodes_rep_{r}" for r in rep_ids]
         q_counts["mean_quant_barcodes"] = q_counts.mean(axis=1)
 
@@ -416,6 +422,8 @@ class WeightedBinScorer:
             rep_ids=rep_ids,
             channels=channels,
             has_scores=True,
+            score_scale="linear",
+            supports_gain_correction=False,
             metadata={
                 "scorer": self.name,
                 "channels": channels,
@@ -471,7 +479,7 @@ class Enrich2RatioScorer:
           var = 1/(c_num + eps) + 1/(c_den + eps) + 1/(S_num + eps) + 1/(S_den + eps)
           SE  = sqrt(var)
       - Supports barcode-level collision & outlier filtering before summing counts to
-        variants; outputs `wt_score_<rep>` and `wt_se_<rep>` for Enrich2 RML meta-analysis.
+        variants; outputs `score_<rep>` and `se_<rep>` for Enrich2 RML meta-analysis.
     """
 
     name = "enrich2_ratio"
@@ -596,12 +604,12 @@ class Enrich2RatioScorer:
                 se[is_wt & valid] = 0.0
 
             score_frames.append(pd.Series(logr, index=v_meta.index, name=f"ratio_{rep}"))
-            score_frames.append(pd.Series(logr, index=v_meta.index, name=f"raw_wt_score_{rep}"))
-            score_frames.append(pd.Series(logr, index=v_meta.index, name=f"wt_score_{rep}"))
-            score_frames.append(pd.Series(se, index=v_meta.index, name=f"wt_se_{rep}"))
+            score_frames.append(pd.Series(logr, index=v_meta.index, name=f"raw_score_{rep}"))
+            score_frames.append(pd.Series(logr, index=v_meta.index, name=f"score_{rep}"))
+            score_frames.append(pd.Series(se, index=v_meta.index, name=f"se_{rep}"))
 
-            # Populate barcode-level wt_score_{rep} for transparency
-            bc[f"wt_score_{rep}"] = bc[f"ratio_{rep}"]
+            # Populate barcode-level score_{rep} for transparency
+            bc[f"score_{rep}"] = bc[f"ratio_{rep}"]
 
         variant_df = pd.concat(
             [v_meta, v_tot_bc, q_counts, *raw_sum_frames, *score_frames],
@@ -620,7 +628,9 @@ class Enrich2RatioScorer:
             rep_ids=rep_ids,
             channels=channels,
             has_scores=True,
-            se_col_prefix="wt_se",
+            se_col_prefix="se",
+            score_scale="log",
+            supports_gain_correction=False,
             metadata={
                 "scorer": self.name,
                 "numerator": num,
@@ -730,7 +740,7 @@ class Enrich2WLSScorer:
                 )
             tps = np.asarray(assay_cfg.timepoints, dtype=float)
         else:
-            tps = np.arange(len(channels), dtype=float)
+            tps = _infer_numeric_timepoints(channels)
 
         eps = float(assay_cfg.pseudocount)
         bc = barcode_df.copy()
@@ -820,10 +830,10 @@ class Enrich2WLSScorer:
 
             score_frames.append(pd.Series(slope, index=v_meta.index, name=f"ratio_{rep}"))
             score_frames.append(pd.Series(intercept, index=v_meta.index, name=f"intercept_{rep}"))
-            score_frames.append(pd.Series(slope, index=v_meta.index, name=f"raw_wt_score_{rep}"))
-            score_frames.append(pd.Series(slope, index=v_meta.index, name=f"wt_score_{rep}"))
-            score_frames.append(pd.Series(se_slope, index=v_meta.index, name=f"wt_se_{rep}"))
-            bc[f"wt_score_{rep}"] = bc[f"ratio_{rep}"]
+            score_frames.append(pd.Series(slope, index=v_meta.index, name=f"raw_score_{rep}"))
+            score_frames.append(pd.Series(slope, index=v_meta.index, name=f"score_{rep}"))
+            score_frames.append(pd.Series(se_slope, index=v_meta.index, name=f"se_{rep}"))
+            bc[f"score_{rep}"] = bc[f"ratio_{rep}"]
 
         variant_df = pd.concat(
             [v_meta, v_tot_bc, q_counts, *raw_sum_frames, *score_frames],
@@ -842,7 +852,9 @@ class Enrich2WLSScorer:
             rep_ids=rep_ids,
             channels=channels,
             has_scores=True,
-            se_col_prefix="wt_se",
+            se_col_prefix="se",
+            score_scale="log",
+            supports_gain_correction=False,
             metadata={
                 "scorer": self.name,
                 "channels": channels,
@@ -926,6 +938,8 @@ class CountOnlyScorer:
             rep_ids=rep_ids,
             channels=channels,
             has_scores=False,
+            score_scale="none",
+            supports_gain_correction=False,
             metadata={
                 "scorer": self.name,
                 "channels": channels,
@@ -936,7 +950,83 @@ class CountOnlyScorer:
         )
 
 
+def _discover_barcode_df_channels(barcode_df: pd.DataFrame) -> list[str]:
+    seen: list[str] = []
+    for col in barcode_df.columns:
+        if col.startswith("raw_"):
+            rest = col[4:]
+            parts = rest.rsplit("_", 1)
+            if len(parts) == 2 and parts[0] not in seen:
+                seen.append(parts[0])
+    return seen
+
+
+def _parse_timepoint_number(ch: str) -> float | None:
+    m = re.search(r"(\d+(?:\.\d+)?)$", ch.strip())
+    return float(m.group(1)) if m else None
+
+
+def _infer_numeric_timepoints(channels: list[str]) -> np.ndarray:
+    parsed = [_parse_timepoint_number(c) for c in channels]
+    if all(p is not None for p in parsed) and len(set(parsed)) == len(channels):
+        vals = np.asarray(parsed, dtype=float)
+        if np.max(vals) > 0:
+            return vals
+    return np.arange(len(channels), dtype=float)
+
+
+class Enrich2AutoScorer:
+    """Unified Enrich2 growth/selection scorer with automatic 2-point vs. time-series dispatch.
+
+    - 2 channels/timepoints -> `Enrich2RatioScorer` (exact Enrich2 log-ratio + Poisson SE)
+    - >=3 channels/timepoints -> `Enrich2WLSScorer` (exact Enrich2 WLS regression + SE_slope)
+    """
+
+    name = "enrich2"
+
+    def score(
+        self,
+        barcode_df: pd.DataFrame,
+        assay_cfg: AssayConfig,
+        filter_cfg: FilterConfig,
+        rep_ids: list[int],
+    ) -> ScoreResult:
+        obs_channels = _discover_barcode_df_channels(barcode_df)
+        cfg_channels = list(assay_cfg.channels) if assay_cfg.channels else obs_channels
+
+        if len(cfg_channels) >= 3:
+            # Sort channels by inferred numeric timepoint if channels weren't explicitly ordered
+            if not assay_cfg.channels:
+                parsed = [(_parse_timepoint_number(c), c) for c in cfg_channels]
+                if all(p is not None for p, _ in parsed):
+                    cfg_channels = [c for _, c in sorted(parsed, key=lambda x: x[0])]  # type: ignore[arg-type]
+            eff_cfg = AssayConfig(**assay_cfg.__dict__)
+            eff_cfg.channels = cfg_channels
+            res = Enrich2WLSScorer().score(barcode_df, eff_cfg, filter_cfg, rep_ids)
+            res.metadata["auto_dispatched_from"] = "enrich2"
+            return res
+
+        if len(cfg_channels) == 2:
+            eff_cfg = AssayConfig(**assay_cfg.__dict__)
+            if not (eff_cfg.numerator in obs_channels and eff_cfg.denominator in obs_channels):
+                # Order by numeric timepoint if present (e.g. TP0 -> denom, TP4 -> num)
+                p0, p1 = _parse_timepoint_number(cfg_channels[0]), _parse_timepoint_number(cfg_channels[1])
+                if p0 is not None and p1 is not None and p0 != p1:
+                    low_c, high_c = (cfg_channels[0], cfg_channels[1]) if p0 < p1 else (cfg_channels[1], cfg_channels[0])
+                    eff_cfg.denominator, eff_cfg.numerator = low_c, high_c
+                else:
+                    eff_cfg.denominator, eff_cfg.numerator = cfg_channels[0], cfg_channels[1]
+            res = Enrich2RatioScorer().score(barcode_df, eff_cfg, filter_cfg, rep_ids)
+            res.metadata["auto_dispatched_from"] = "enrich2"
+            return res
+
+        raise ValueError(
+            f"enrich2 growth scorer requires >= 2 timepoint/condition channels; found {cfg_channels}"
+        )
+
+
 register_scorer(WeightedBinScorer())
+register_scorer(Enrich2AutoScorer())
 register_scorer(Enrich2RatioScorer())
 register_scorer(Enrich2WLSScorer())
 register_scorer(CountOnlyScorer())

@@ -7,7 +7,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from labelseq_lite.config import CalibrationConfig
+from seqtoscore_lite.config import CalibrationConfig
 
 LOG2_10 = float(np.log2(10.0))
 DEV_BINS = 12
@@ -108,18 +108,23 @@ def apply_gain_correction(
     cfg: CalibrationConfig,
     *,
     min_mean_barcodes: float = 5.0,
+    supports_gain_correction: bool = True,
 ) -> tuple[pd.DataFrame, list[dict[str, Any]], dict[int, Callable | None]]:
-    """Optionally correct replicates with severe dynamic-range compression."""
+    """Optionally correct replicates with severe dynamic-range compression (positive ratio scale only)."""
     out = variant_df.copy()
     k = len(rep_ids)
     maps: dict[int, Callable | None] = {r: None for r in rep_ids}
+
+    if not supports_gain_correction:
+        recs = [{"rep": r, "status": "skipped: incompatible score scale (requires strictly positive ratio scale)"} for r in rep_ids]
+        return out, recs, maps
 
     if cfg.gain_correction_enabled.lower() not in ("auto", "true") or k < 3:
         status = "disabled" if cfg.gain_correction_enabled.lower() not in ("auto", "true") else "skipped: <3 replicates"
         recs = [{"rep": r, "status": status} for r in rep_ids]
         return out, recs, maps
 
-    cols = [f"wt_score_{r}" for r in rep_ids]
+    cols = [f"score_{r}" for r in rep_ids]
     raw = out[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
     corrected = raw.copy()
 
@@ -220,12 +225,12 @@ def apply_gain_correction(
         )
 
     for j, rep in enumerate(rep_ids):
-        out[f"wt_score_{rep}"] = corrected[:, j]
+        out[f"score_{rep}"] = corrected[:, j]
     return out, records, maps
 
 
 # ---------------------------------------------------------------------------
-# 2. Standard-curve calibration (produces first-class std_score_1..k)
+# 2. Standard-curve calibration (universal: works for LABEL-seq, sort-seq/VAMP-seq, etc.)
 # ---------------------------------------------------------------------------
 
 
@@ -236,18 +241,23 @@ def apply_standard_curve(
     cfg: CalibrationConfig,
     *,
     skip: bool = False,
+    default_fit: str = "through_origin",
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Fit per-replicate standard curve and emit `std_score_1..k`.
 
-    Fits `measured = m * assigned` (through origin, default) or `measured = m * assigned + b`
-    (linear) over variants with `variant_category == "standard"` present in `assigned_standards`.
-    Then `std_score_j = wt_score_j / m_j` (or `(wt_score_j - b_j) / m_j`).
+    Works on any score-producing assay (`ratio`, `weighted_bin` / sort-seq, `enrich2`)
+    that has spike-in standard variants in `standards.csv`.
+    Fits `measured = m * assigned` (`through_origin`) or `measured = m * assigned + b`
+    (`linear`) over variants with `variant_category == "standard"` present in `assigned_standards`.
+    When `cfg.standard_curve_fit == "auto"`, uses `default_fit` (`through_origin` for
+    positive ratio assays; `linear` for sort-seq / log-space assays).
     """
     out = variant_df.copy()
     mode = cfg.standard_curve_enabled.lower()
+    eff_fit = default_fit if cfg.standard_curve_fit.lower() == "auto" else cfg.standard_curve_fit.lower()
     meta: dict[str, Any] = {
         "applied": False,
-        "fit": cfg.standard_curve_fit,
+        "fit": eff_fit,
         "replicates": {},
     }
 
@@ -268,7 +278,7 @@ def apply_standard_curve(
 
     any_fitted = False
     for rep in rep_ids:
-        src_col = f"wt_score_{rep}"
+        src_col = f"score_{rep}"
         dst_col = f"std_score_{rep}"
         sub = std_rows.dropna(subset=["assigned", src_col])
         if len(sub) < 2:
@@ -283,7 +293,7 @@ def apply_standard_curve(
         x = sub["assigned"].to_numpy(dtype=float)
         y = sub[src_col].to_numpy(dtype=float)
 
-        if cfg.standard_curve_fit == "linear":
+        if eff_fit == "linear":
             slope, intercept = np.polyfit(x, y, 1)
             y_pred = slope * x + intercept
         else:
@@ -390,7 +400,7 @@ def compute_ev_threshold(
 
     score_cols = []
     for rep in rep_ids:
-        col = f"wt_score_{rep}"
+        col = f"score_{rep}"
         if col not in ev.columns:
             continue
         vals = ev[col].to_numpy(dtype=float)

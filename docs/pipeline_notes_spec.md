@@ -12,9 +12,9 @@ A single optional **`pipeline_notes`** column added to the lab's Illumina (and P
 
 | Key | Required? | Examples / Allowed Values | Notes |
 | :--- | :---: | :--- | :--- |
-| `pipeline` | yes | `labelseq` | Identifies row for `labelseq-lite`. |
+| `pipeline` | yes | `labelseq` | Identifies row for `seqtoscore-lite`. |
 | `library` | yes | `RET_SB1`, `ARAF_nterm`, `EGFR_SB1+EGFR_SB2` | Matches the PacBio BC LUT library name (use `+` for pooled sub-libraries in one FASTQ). |
-| `assay` | yes | `abundance`, `activity`, `interaction`, or custom | Determines default channel pair (`Flag/HT`, `pEM1/E40`, `Strep/Flag`). |
+| `assay` | yes | `labelseq_abundance`, `labelseq_activity`, `labelseq_interaction`, or custom | Determines default channel pair (`Flag/HT`, `pEM1/E40`, `Strep/Flag`). |
 | `condition` | recommended | `No_treatment`, `DMSO`, `HSP90i`, `SerumStarve`, `CIAR`, `LZTR1ko` | Defaults to `No_treatment` if omitted. |
 | `channel` | yes | `Flag`, `Halo`/`HT`, `pEM1`, `E40`, `Strep` | Numerator or denominator channel. |
 | `rep` | yes | `1`, `2`, `3`, ... | Biological/technical replicate index. |
@@ -31,11 +31,11 @@ pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=activity; condition=SerumSta
 
 ---
 
-## 2. VISSEQ / FACS Sorting (`pipeline=visseq` or `pipeline=facs`)
+## 2. Sort-seq / FACS Sorting (`pipeline=sortseq`)
 
 | Key | Examples | Notes |
 | :--- | :--- | :--- |
-| `pipeline` | `visseq` or `facs` | Routes to FACS / VAMP-seq / MultiSTEP analysis. |
+| `pipeline` | `sortseq` (aliases: `vampseq`, `visseq`, `facs`) | Routes to `seqtoscore-lite` `sortseq` (`weighted_bin`) analysis. |
 | `library` | `F8_Lib4`, `F9_Tile1` | Library or tile identifier. |
 | `assay` | `anti-A2`, `anti-C1`, `abundance` | Antibody / reporter stain. |
 | `bin` | `Q1`, `Q2`, `Q3`, `Q4`, `unsorted` | Sort gate / bin. |
@@ -49,11 +49,11 @@ pipeline=visseq; library=F8_MAVE1; assay=anti-A2; bin=Q1; rep=1; cell_count=3000
 
 ---
 
-## 3. Growth / Selection / gDNA Timecourse (`pipeline=selection` or `pipeline=gdna`)
+## 3. Growth / Selection / gDNA Timecourse (`pipeline=growth`)
 
 | Key | Examples | Notes |
 | :--- | :--- | :--- |
-| `pipeline` | `selection` | Growth / fitness / gDNA timecourse. |
+| `pipeline` | `growth` (aliases: `selection`, `gdna`) | Routes to `seqtoscore-lite` `growth` (`enrich2` auto-dispatch: 2-point ratio or ≥3-point WLS). |
 | `library` | `RET_SB2`, `Grin2A` | Library identifier. |
 | `condition` | `DMSO`, `0728Blocker`, `NOBlocker` | Drug / selection arm. |
 | `timepoint` | `TP1`, `TP2`, `TP3`, `TP4`, `day0`, `day14` | Timepoint / generation. |

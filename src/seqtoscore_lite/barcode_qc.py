@@ -17,8 +17,8 @@ import numpy as np
 import pandas as pd
 from isal import igzip
 
-from labelseq_lite.config import ExtractConfig, sanitize_key
-from labelseq_lite.extract import (
+from seqtoscore_lite.config import ExtractConfig, sanitize_key
+from seqtoscore_lite.extract import (
     ExtractionStats,
     extract_barcodes_chunk,
     iter_fastq_chunks,

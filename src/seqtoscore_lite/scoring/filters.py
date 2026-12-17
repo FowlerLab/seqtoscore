@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from labelseq_lite.config import FilterConfig
+from seqtoscore_lite.config import FilterConfig
 
 
 def apply_barcode_count_filters(

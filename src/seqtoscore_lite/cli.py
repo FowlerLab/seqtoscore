@@ -1,4 +1,4 @@
-"""Click CLI entrypoint for labelseq-lite."""
+"""Click CLI entrypoint for seqtoscore-lite."""
 
 from __future__ import annotations
 
@@ -8,19 +8,19 @@ from pathlib import Path
 
 import click
 
-from labelseq_lite import __version__
-from labelseq_lite.barcode_qc import run_barcode_qc_batch
-from labelseq_lite.config import (
+from seqtoscore_lite import __version__
+from seqtoscore_lite.barcode_qc import run_barcode_qc_batch
+from seqtoscore_lite.config import (
     PipelineConfig,
     load_config,
     load_manifest,
     save_config,
 )
-from labelseq_lite.count import count_all_samples
-from labelseq_lite.maps import load_registry, parse_map_arg
-from labelseq_lite.pipeline import run_pipeline, run_scoring
-from labelseq_lite.probe import build_probed_config, probe_fastq
-from labelseq_lite.sge import import_pooling_sheet, write_sge_scripts
+from seqtoscore_lite.count import count_all_samples
+from seqtoscore_lite.maps import load_registry, parse_map_arg
+from seqtoscore_lite.pipeline import run_pipeline, run_scoring
+from seqtoscore_lite.probe import build_probed_config, probe_fastq
+from seqtoscore_lite.sge import import_pooling_sheet, write_sge_scripts
 
 
 def _resolve_maps_and_standards(
@@ -44,7 +44,7 @@ def _resolve_maps_and_standards(
 @click.group()
 @click.version_option(version=__version__)
 def main() -> None:
-    """labelseq-lite: Fast, modular barcode counting & variant scoring for LABEL-seq."""
+    """seqtoscore-lite: Fast, modular barcode counting & variant scoring for MAVE assays."""
 
 
 @main.command("probe")
@@ -270,9 +270,9 @@ def cmd_import_sheet(
 @click.option("--mem-score", default="16G", show_default=True)
 @click.option("--h-rt-count", default="02:00:00", show_default=True)
 @click.option("--h-rt-score", default="01:00:00", show_default=True)
-@click.option("--job-prefix", default="labelseq", show_default=True)
+@click.option("--job-prefix", default="s2s", show_default=True)
 @click.option("--project", type=str, default=None, help="Optional SGE project flag (`#$ -P <project>`, e.g. shendure_bbi).")
-@click.option("--bin", "cli_bin", type=str, default=None, help="Explicit path to labelseq-lite executable for SGE compute nodes.")
+@click.option("--bin", "cli_bin", type=str, default=None, help="Explicit path to seqtoscore-lite executable for SGE compute nodes.")
 def cmd_sge_script(
     manifest: Path,
     map_args: tuple[str, ...],
