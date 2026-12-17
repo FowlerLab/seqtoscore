@@ -98,7 +98,8 @@ See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [
 1. **User authenticates once in their own terminal** (`ssh -MNf gs`).
 2. **Agent reads `raw_data/` sample sheets read-only** and runs the concise manifest interview (confirming only genuine ambiguities: `merge_mode`, condition names, C-term MCP tag, `standards.csv` version, BC LUT path).
 3. **Agent writes `<expt>/manifest.csv` and runs `probe`** on one FASTQ pair to generate `<expt>/config.yaml`.
-4. **Agent generates and submits SGE array jobs for Stage 1 (`count`) + `-hold_jid` Stage 2 (`score`):**
+4. **Mandatory Pre-Launch Confirmation Gate:** Before launching any SGE jobs or local full runs, the agent **MUST** show the user a concise summary table of the final analyses to be run (experiment/output paths, matched BC LUTs, channels/conditions/replicates, scorer & normalization, key flags) and **offer to show the generated `manifest.csv` and `config.yaml`** for review, waiting for explicit user approval to launch.
+5. **Agent generates and submits SGE array jobs for Stage 1 (`count`) + `-hold_jid` Stage 2 (`score`):**
    ```bash
    ssh gs "cd <approved_dir> && \
      uv run labelseq-lite sge-script <expt>/manifest.csv \

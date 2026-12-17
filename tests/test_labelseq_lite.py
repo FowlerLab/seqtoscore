@@ -777,3 +777,41 @@ def test_barcode_qc_mapfree_error_collapse(tmp_path: Path):
     assert (out_dir / "barcode_qc_report.html").exists()
     assert (out_dir / "barcode_qc_summary.tsv").exists()
 
+
+def test_missing_replicate_channel_handled_cleanly():
+    """Ensure a replicate missing one channel (tot_raw == 0) does not crash Option-B freq."""
+    from labelseq_lite.config import AssayConfig, FilterConfig
+    from labelseq_lite.scoring.scorers import get_scorer
+
+    rows = []
+    for var, cat, f_val in [("WT", "WT", 100), ("A10V", "missense", 50)]:
+        for b in range(3):
+            rows.append(
+                {
+                    "barcode": f"M_{var}_{b}",
+                    "raw_variant": var,
+                    "source": "library",
+                    "collision": False,
+                    "variant": var,
+                    "hgvs_p": "p.=" if var == "WT" else f"p.{var}",
+                    "mutation_type": cat,
+                    "variant_category": cat,
+                    "wt_aa": None,
+                    "mut_aa": None,
+                    "position": None if var == "WT" else 10,
+                    "raw_Flag_1": f_val, "raw_HT_1": 100,
+                    "raw_Flag_2": f_val, "raw_HT_2": 100,
+                    "raw_Flag_3": f_val, "raw_HT_3": 0,  # missing HT_3!
+                }
+            )
+    bc_df = pd.DataFrame(rows)
+    assay_cfg = AssayConfig(numerator="Flag", denominator="HT", scorer="ratio")
+    res = get_scorer("ratio").score(bc_df, assay_cfg, FilterConfig(min_count=10), [1, 2, 3])
+    vdf = res.variant_df.set_index("variant")
+    assert vdf.loc["A10V", "wt_score_1"] == pytest.approx(0.5, abs=1e-6)
+    assert vdf.loc["A10V", "wt_score_2"] == pytest.approx(0.5, abs=1e-6)
+    assert pd.isna(vdf.loc["A10V", "wt_score_3"])
+    assert pd.isna(vdf.loc["A10V", "freq_HT_3"])
+    assert int(vdf.loc["A10V", "count_Flag_3"]) == 150
+
+

@@ -175,9 +175,10 @@ class RatioScorer:
                 total_raw_reads[f"{ch}_{rep}"] = tot_raw
                 cnt_s = grp[raw_col].sum(min_count=1).fillna(0).astype("Int64").rename(f"count_{ch}_{rep}")
                 freq_s = (
-                    (cnt_s.astype(float) / tot_raw if tot_raw > 0 else np.nan)
-                    .rename(f"freq_{ch}_{rep}")
-                )
+                    cnt_s.astype(float) / tot_raw
+                    if tot_raw > 0
+                    else pd.Series(np.nan, index=cnt_s.index, dtype=float)
+                ).rename(f"freq_{ch}_{rep}")
                 raw_sum_frames.extend([cnt_s, freq_s])
 
         variant_df = pd.concat(
@@ -231,9 +232,10 @@ def _build_option_b_raw_frames(
             total_raw_reads[f"{ch}_{rep}"] = tot_raw
             cnt_s = grp[raw_col].sum(min_count=1).fillna(0).astype("Int64").rename(f"count_{ch}_{rep}")
             freq_s = (
-                (cnt_s.astype(float) / tot_raw if tot_raw > 0 else np.nan)
-                .rename(f"freq_{ch}_{rep}")
-            )
+                cnt_s.astype(float) / tot_raw
+                if tot_raw > 0
+                else pd.Series(np.nan, index=cnt_s.index, dtype=float)
+            ).rename(f"freq_{ch}_{rep}")
             raw_sum_frames.extend([cnt_s, freq_s])
     return raw_sum_frames, total_raw_reads
 

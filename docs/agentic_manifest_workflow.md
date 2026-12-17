@@ -45,16 +45,17 @@ Do **not** copy-paste rows from Google Sheets into chat; just give the agent the
 
 ## The Agentic Interview Protocol (Step-by-Step)
 
-When asked to create or update a LABEL-seq experiment manifest, the agent follows these 6 steps:
+When asked to create or update an experiment manifest, the agent follows these 7 steps:
 
 1. **Read inputs (read-only):** Inspect the sample sheet CSV(s) and demuxed FASTQ listings in each named `raw_data/Illumina/<run>/`, locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `raw_data/PacBio/<run>/`, and check available versioned files in `reference_data/labelseq/`.
-2. **Parse & match:** Extract candidate LABEL-seq rows using `pipeline_notes` (if present) and sample-name heuristics, pairing every row to its exact R1/R2 FASTQ paths. Ignore unrelated projects on the same flowcell.
+2. **Parse & match:** Extract candidate rows using `pipeline_notes` (if present) and sample-name heuristics, pairing every row to its exact R1/R2 FASTQ paths. Ignore unrelated projects on the same flowcell.
 3. **Present a concise draft table + targeted interview questions ONLY for genuine ambiguities:**
    - Missing or mismatched channels/replicates (e.g., `Halo_3` absent on `261118`).
    - Multi-run combining: confirm `merge_mode=sum` (re-sequenced same tubes deeper) vs. `separate_rep` (independent repeat).
    - Condition label normalization (e.g., `HSp90` → `HSP90i`, `untreated` → `No_treatment` vs. `DMSO`).
    - Library/construct flags: C-terminal MCP tag (`cterm_tagged_libraries`, which excludes truncating variants on abundance/interaction), `standards.csv` version, and whether to skip standard curve (e.g., BRAF activity).
    - Pooled sub-libraries (`library="libA;libB"` or `"*"`).
-4. **Write `manifest.csv` & run `probe`:** Once approved, write `<expt>/manifest.csv`, run `labelseq-lite probe` on one FASTQ pair against the chosen BC LUT(s) + `standards.csv`, verify hit rate, orientation (`fwd`/`revcomp`), and R1/R2 overlap, and write `<expt>/config.yaml`.
-5. **Execute via SGE (or local/compute node):** Submit `labelseq-lite sge-script` (`01_count_array.sge` + `-hold_jid` `02_score.sge`) or run on an allocated `qlogin` compute node—never run heavy counting on a login node.
-6. **Report QC summary:** Inspect `<expt>/scores/<cell>/qc/summary.json` and report mapping rate, scored vs. excluded variants, LUT & theoretical recovery, replicate correlations, standard curve *R²*, and link to `qc/qc_report.html` (which also bundles the copied BC LUT QC report).
+4. **Write `manifest.csv` & run `probe`:** Write `<expt>/manifest.csv`, run `labelseq-lite probe` on representative FASTQ pair(s) against the chosen BC LUT(s) + `standards.csv`, verify hit rate, orientation (`fwd`/`revcomp`), and R1/R2 overlap, and write `<expt>/config.yaml`.
+5. **Pre-Launch Confirmation Gate (Required):** Before submitting any SGE jobs or running full counting/scoring, show the user a clear summary table of **every final analysis to be launched** (output directory, BC LUTs, channels/conditions/replicates, scorer & normalization, key flags) and **offer to show the completed `manifest.csv` and `config.yaml` files**. Wait for explicit user confirmation before launching.
+6. **Execute via SGE (or local/compute node):** Submit `labelseq-lite sge-script` (`01_count_array.sge` + `-hold_jid` `02_score.sge`) or run on an allocated `qlogin` compute node—never run heavy counting on a login node.
+7. **Report QC summary:** Inspect `<expt>/scores/<cell>/qc/summary.json` and report mapping rate, scored vs. excluded variants, LUT & theoretical recovery, replicate correlations, standard curve *R²*, and link to `qc/qc_report.html` (which also bundles the copied BC LUT QC report).
