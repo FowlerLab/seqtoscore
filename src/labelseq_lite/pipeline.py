@@ -100,7 +100,9 @@ def _assemble_cell_barcode_table(
         slot_entries[(eff_rep, ch)].append(e)
 
     rep_ids = sorted({rep for rep, _ in slot_entries})
-    channels = [assay_cfg.numerator, assay_cfg.denominator]
+    channels = assay_cfg.channel_order()
+    if not channels:
+        channels = sorted({ch for _, ch in slot_entries})
 
     # Accumulate raw counts per (barcode, source, raw_variant, collision) across slots
     bc_meta: dict[str, tuple[str, str, bool]] = {}
@@ -233,41 +235,61 @@ def score_cell(
     score_res = scorer.score(bc_df, assay_cfg, cfg.filters, rep_ids)
     vdf = score_res.variant_df
     bdf = score_res.barcode_df
+    channels = score_res.channels
 
-    # 2. Optional replicate gain correction (before error model & standard curve)
-    vdf, gain_log, gain_maps = apply_gain_correction(
-        vdf, rep_ids, cfg.calibration, min_mean_barcodes=cfg.filters.min_mean_barcodes
-    )
-    any_gain_corrected = any(fn is not None for fn in gain_maps.values())
-
-    # 3. First-class WT-relative score track + CI (pluggable ErrorModel)
-    err_model = get_error_model(cfg.error.model)
-    wt_cols = [f"wt_score_{r}" for r in rep_ids]
-    wt_err = err_model.compute(
-        vdf,
-        wt_cols,
-        prefix="wt_score",
-        alpha=cfg.error.alpha,
-        barcode_df=bdf,
-        barcode_score_cols=wt_cols,
-    )
-    vdf = pd.concat([vdf, wt_err], axis=1)
-
-    # 4. First-class Standardized score track + CI (using standards.csv assigned values)
+    any_gain_corrected = False
+    gain_log: dict[str, Any] = {"applied": False}
+    gain_maps: dict[int, Any] = {}
+    std_meta: dict[str, Any] = {"applied": False}
+    cls_meta: dict[str, Any] = {"applied": False}
+    std_cls_meta: dict[str, Any] = {"applied": False}
+    ev_meta: dict[str, Any] = {"applied": False}
     assigned_std = registry.standards_assigned.get(assay.lower(), {})
-    skip_std = cfg.should_skip_standard_curve(library, assay)
-    vdf, std_meta = apply_standard_curve(
-        vdf, rep_ids, assigned_std, cfg.calibration, skip=skip_std
-    )
-    std_cols = [f"std_score_{r}" for r in rep_ids]
-    std_err = err_model.compute(
-        vdf,
-        std_cols,
-        prefix="std_score",
-        alpha=cfg.error.alpha,
-        barcode_df=bdf,
-    )
-    vdf = pd.concat([vdf, std_err], axis=1)
+
+    eff_err_model_name = cfg.error.model
+    if eff_err_model_name == "auto":
+        eff_err_model_name = "enrich2_rml" if score_res.se_col_prefix else "replicate_t"
+
+    if score_res.has_scores:
+        # 2. Optional replicate gain correction (before error model & standard curve)
+        vdf, gain_log, gain_maps = apply_gain_correction(
+            vdf, rep_ids, cfg.calibration, min_mean_barcodes=cfg.filters.min_mean_barcodes
+        )
+        any_gain_corrected = any(fn is not None for fn in gain_maps.values())
+
+        # 3. First-class WT-relative score track + CI (pluggable ErrorModel)
+        err_model = get_error_model(eff_err_model_name)
+        wt_cols = [f"wt_score_{r}" for r in rep_ids]
+        se_cols = (
+            [f"{score_res.se_col_prefix}_{r}" for r in rep_ids]
+            if score_res.se_col_prefix
+            else None
+        )
+        wt_err = err_model.compute(
+            vdf,
+            wt_cols,
+            prefix="wt_score",
+            alpha=cfg.error.alpha,
+            barcode_df=bdf,
+            barcode_score_cols=wt_cols,
+            se_cols=se_cols,
+        )
+        vdf = pd.concat([vdf, wt_err], axis=1)
+
+        # 4. First-class Standardized score track + CI (using standards.csv assigned values)
+        skip_std = cfg.should_skip_standard_curve(library, assay)
+        vdf, std_meta = apply_standard_curve(
+            vdf, rep_ids, assigned_std, cfg.calibration, skip=skip_std
+        )
+        std_cols = [f"std_score_{r}" for r in rep_ids]
+        std_err = err_model.compute(
+            vdf,
+            std_cols,
+            prefix="std_score",
+            alpha=cfg.error.alpha,
+            barcode_df=bdf,
+        )
+        vdf = pd.concat([vdf, std_err], axis=1)
 
     # 5. Auditable filtering: barcode cutoff, C-term truncation, construct junction, unknown
     exclude_trunc = (
@@ -283,21 +305,22 @@ def score_cell(
         protein_length=prot_len,
     )
 
-    # 6. Synonymous-based classification (on both WT score and Standardized score if fitted)
     kept_df = kept_df.copy()
-    kept_df["classification"], cls_meta = classify_variants(
-        kept_df, "wt_score_mean", cfg.calibration
-    )
-    if std_meta.get("applied"):
-        kept_df["std_classification"], std_cls_meta = classify_variants(
-            kept_df, "std_score_mean", cfg.calibration
+    if score_res.has_scores:
+        # 6. Synonymous-based classification (on both WT score and Standardized score if fitted)
+        kept_df["classification"], cls_meta = classify_variants(
+            kept_df, "wt_score_mean", cfg.calibration
         )
-    else:
-        kept_df["std_classification"] = pd.NA
-        std_cls_meta = {"applied": False}
+        if std_meta.get("applied"):
+            kept_df["std_classification"], std_cls_meta = classify_variants(
+                kept_df, "std_score_mean", cfg.calibration
+            )
+        else:
+            kept_df["std_classification"] = pd.NA
+            std_cls_meta = {"applied": False}
 
-    # 7. Optional empty-vector / negative-control bootstrap threshold
-    ev_meta = compute_ev_threshold(bdf, rep_ids, gain_maps, cfg.calibration)
+        # 7. Optional empty-vector / negative-control bootstrap threshold
+        ev_meta = compute_ev_threshold(bdf, rep_ids, gain_maps, cfg.calibration)
 
     # Attach cell identity columns and enforce clean deterministic column ordering
     for target_df in (kept_df, excluded_df):
@@ -329,7 +352,12 @@ def score_cell(
     raw_wt_cols = [f"raw_wt_score_{r}" for r in rep_ids] if any_gain_corrected else []
     wt_track_cols = (
         [f"wt_score_{r}" for r in rep_ids]
-        + ["wt_score_mean", "wt_score_sd", "wt_score_se", "wt_score_ci_low", "wt_score_ci_high", "wt_score_n_reps"]
+        + [f"wt_se_{r}" for r in rep_ids]
+        + [f"intercept_{r}" for r in rep_ids]
+        + [
+            "wt_score_mean", "wt_score_sd", "wt_score_se",
+            "wt_score_ci_low", "wt_score_ci_high", "wt_score_n_reps", "wt_score_rml_eps",
+        ]
     )
     std_track_cols = (
         [f"std_score_{r}" for r in rep_ids]
@@ -388,7 +416,7 @@ def score_cell(
         "min_count": cfg.filters.min_count,
         "min_mean_barcodes": cfg.filters.min_mean_barcodes,
         "scorer_metadata": score_res.metadata,
-        "error_model": cfg.error.model,
+        "error_model": eff_err_model_name,
         "ci_alpha": cfg.error.alpha,
         "gain_correction": gain_log,
         "any_gain_corrected": any_gain_corrected,

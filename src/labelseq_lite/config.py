@@ -42,6 +42,58 @@ DEFAULT_ASSAYS: dict[str, dict[str, Any]] = {
         "barcode_agg": "mean",
         "exclude_truncating": False,
     },
+    "sortseq": {
+        "channels": ["Q1", "Q2", "Q3", "Q4"],
+        "bin_weights": [0.25, 0.50, 0.75, 1.00],
+        "channel_aliases": {
+            "bin1": "Q1", "bin2": "Q2", "bin3": "Q3", "bin4": "Q4",
+            "b1": "Q1", "b2": "Q2", "b3": "Q3", "b4": "Q4",
+        },
+        "scorer": "weighted_bin",
+        "normalize_to": "wt_nonsense",
+        "barcode_agg": "mean",
+        "exclude_truncating": False,
+    },
+    "vampseq": {
+        "channels": ["Q1", "Q2", "Q3", "Q4"],
+        "bin_weights": [0.25, 0.50, 0.75, 1.00],
+        "channel_aliases": {
+            "bin1": "Q1", "bin2": "Q2", "bin3": "Q3", "bin4": "Q4",
+            "b1": "Q1", "b2": "Q2", "b3": "Q3", "b4": "Q4",
+        },
+        "scorer": "weighted_bin",
+        "normalize_to": "wt_nonsense",
+        "barcode_agg": "mean",
+        "exclude_truncating": False,
+    },
+    "growth": {
+        "numerator": "selected",
+        "denominator": "input",
+        "numerator_aliases": ["TPn", "TP4", "T1", "Halo", "HT", "treated", "out"],
+        "denominator_aliases": ["TP0", "T0", "gDNA", "control", "NOBlocker", "in"],
+        "scorer": "enrich2_ratio",
+        "logr_method": "wt",
+        "pseudocount": 0.5,
+        "normalize_to": "wt",
+        "barcode_agg": "mean",
+        "exclude_truncating": False,
+    },
+    "growth_wls": {
+        "channels": ["TP0", "TP1", "TP2"],
+        "timepoints": [0.0, 1.0, 2.0],
+        "scorer": "enrich2_wls",
+        "logr_method": "wt",
+        "pseudocount": 0.5,
+        "normalize_to": "wt",
+        "barcode_agg": "mean",
+        "exclude_truncating": False,
+    },
+    "count_only": {
+        "scorer": "count_only",
+        "normalize_to": "none",
+        "barcode_agg": "mean",
+        "exclude_truncating": False,
+    },
 }
 
 
@@ -65,6 +117,7 @@ class SampleEntry:
     r2: Path | None = None
     merge_mode: str = "sum"  # "sum" (re-sequenced deeper) or "separate_rep"
     sample_id: str = ""
+    orientation: str = ""  # optional per-sample override: "", "auto", "fwd", "revcomp"
 
     def __post_init__(self) -> None:
         self.library = self.library.strip()
@@ -99,21 +152,53 @@ class SampleEntry:
 class AssayConfig:
     """Per-assay channel and scoring configuration."""
 
-    numerator: str
-    denominator: str
+    numerator: str = ""
+    denominator: str = ""
     numerator_aliases: list[str] = field(default_factory=list)
     denominator_aliases: list[str] = field(default_factory=list)
-    scorer: str = "ratio"
-    normalize_to: str = "wt"  # "wt" | "synonymous" | "none"
+    channels: list[str] = field(default_factory=list)
+    channel_aliases: dict[str, str] = field(default_factory=dict)
+    bin_weights: list[float] = field(default_factory=list)
+    timepoints: list[float] = field(default_factory=list)
+    scorer: str = "ratio"  # "ratio" | "weighted_bin" | "enrich2_ratio" | "enrich2_wls" | "count_only"
+    normalize_to: str = "wt"  # "wt" | "synonymous" | "wt_nonsense" | "none"
+    logr_method: str = "wt"  # "wt" | "complete" | "full" (Enrich2 scorers)
+    pseudocount: float = 0.5  # Enrich2 log-ratio pseudocount
     barcode_agg: str = "mean"  # "mean" | "median"
     exclude_truncating: bool = False
 
+    def channel_order(self) -> list[str]:
+        """Return ordered canonical channel names for this assay."""
+        if self.channels:
+            return list(self.channels)
+        out = []
+        if self.numerator:
+            out.append(self.numerator)
+        if self.denominator and self.denominator not in out:
+            out.append(self.denominator)
+        return out
+
     def resolve_channel(self, raw_channel: str) -> str:
-        """Normalize channel aliases (e.g. Halo -> HT, FLAG -> Flag)."""
+        """Normalize channel aliases (e.g. Halo -> HT, FLAG -> Flag, bin1 -> Q1)."""
         ch = raw_channel.strip()
-        if ch == self.numerator or ch.lower() in {a.lower() for a in self.numerator_aliases} or ch.lower() == self.numerator.lower():
+        ch_low = ch.lower()
+        for alias, target in self.channel_aliases.items():
+            if ch_low == alias.lower():
+                return target
+        for c in self.channels:
+            if ch_low == c.lower():
+                return c
+        if self.numerator and (
+            ch == self.numerator
+            or ch_low == self.numerator.lower()
+            or ch_low in {a.lower() for a in self.numerator_aliases}
+        ):
             return self.numerator
-        if ch == self.denominator or ch.lower() in {a.lower() for a in self.denominator_aliases} or ch.lower() == self.denominator.lower():
+        if self.denominator and (
+            ch == self.denominator
+            or ch_low == self.denominator.lower()
+            or ch_low in {a.lower() for a in self.denominator_aliases}
+        ):
             return self.denominator
         return ch
 
@@ -298,7 +383,7 @@ def load_manifest(manifest_path: Path, data_dir: Path | None = None) -> list[Sam
 
     required = {"library", "assay", "replicate", "channel", "r1"}
     entries: list[SampleEntry] = []
-    seen_ids: set[str] = set()
+    seen_ids: dict[str, tuple[str, Path, Path | None]] = {}
 
     for idx, row in enumerate(rows, start=1):
         norm = {str(k).strip().lower(): ("" if v is None else str(v).strip()) for k, v in row.items() if k is not None}
@@ -328,10 +413,15 @@ def load_manifest(manifest_path: Path, data_dir: Path | None = None) -> list[Sam
             r2=r2,
             merge_mode=norm.get("merge_mode") or "sum",
             sample_id=norm.get("sample_id") or "",
+            orientation=norm.get("orientation") or "",
         )
-        if entry.sample_id in seen_ids:
+        # Allow identical sample_id when pointing to the exact same FASTQ + library
+        # (e.g. a shared control / TP0 referenced by multiple conditions), so Stage 1
+        # counts that FASTQ once and shares the cache file.
+        sig = (entry.library, entry.r1, entry.r2)
+        if entry.sample_id in seen_ids and seen_ids[entry.sample_id] != sig:
             entry.sample_id = f"{entry.sample_id}_{idx}"
-        seen_ids.add(entry.sample_id)
+        seen_ids[entry.sample_id] = sig
         entries.append(entry)
 
     return entries

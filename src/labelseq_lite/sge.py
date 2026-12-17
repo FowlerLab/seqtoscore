@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import csv
 import re
+import sys
 from pathlib import Path
 
 from labelseq_lite.config import SampleEntry, sanitize_key
+
+
+def _default_cli_cmd() -> str:
+    """Resolve the active venv's labelseq-lite binary if present, else `uv run labelseq-lite`."""
+    cand = Path(sys.executable).resolve().parent / "labelseq-lite"
+    if cand.exists():
+        return str(cand)
+    return "uv run labelseq-lite"
 
 
 def write_sge_scripts(
@@ -26,11 +35,13 @@ def write_sge_scripts(
     cpus_count: int = 1,
     job_prefix: str = "labelseq",
     project: str | None = None,
+    cli_bin: str | None = None,
 ) -> dict[str, Path]:
     """Write ready-to-submit SGE array job (Stage 1 count) + hold_jid job (Stage 2 score)."""
     output_dir.mkdir(parents=True, exist_ok=True)
     log_dir = workspace / "sge_logs"
     proj_line = f"#$ -P {project}\n" if project else ""
+    cmd = cli_bin or _default_cli_cmd()
 
     common_flags = []
     for m in map_args:
@@ -59,8 +70,10 @@ def write_sge_scripts(
 
 set -euo pipefail
 mkdir -p "{log_dir}"
+export XDG_CACHE_HOME="${{TMPDIR:-/tmp}}/xdg_cache"
+export MPLCONFIGDIR="${{TMPDIR:-/tmp}}/mpl_cache"
 
-uv run labelseq-lite count "{manifest_path}" \\
+{cmd} count "{manifest_path}" \\
   --sample-index "$SGE_TASK_ID" \\
   --cpus {cpus_count} \\
   {flags_str}
@@ -82,8 +95,10 @@ uv run labelseq-lite count "{manifest_path}" \\
 
 set -euo pipefail
 mkdir -p "{log_dir}"
+export XDG_CACHE_HOME="${{TMPDIR:-/tmp}}/xdg_cache"
+export MPLCONFIGDIR="${{TMPDIR:-/tmp}}/mpl_cache"
 
-MPLCONFIGDIR="${{TMPDIR:-/tmp}}/mpl_cache" uv run labelseq-lite score "{manifest_path}" \\
+{cmd} score "{manifest_path}" \\
   {flags_str}
 """,
         encoding="utf-8",
@@ -93,6 +108,10 @@ MPLCONFIGDIR="${{TMPDIR:-/tmp}}/mpl_cache" uv run labelseq-lite score "{manifest
     submit_script.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
+if ! command -v qsub >/dev/null 2>&1 && [ -f /opt/sge/default/common/settings.sh ]; then
+  # shellcheck disable=SC1091
+  source /opt/sge/default/common/settings.sh
+fi
 mkdir -p "{log_dir}"
 COUNT_JID=$(qsub -terse "{count_script}" | cut -d. -f1)
 echo "Submitted Stage 1 count array job: $COUNT_JID (1-{n_samples})"

@@ -108,8 +108,10 @@ def count_sample(
     if sample.r2 is not None and not sample.r2.exists():
         raise FileNotFoundError(f"R2 FASTQ not found for {sample.sample_id}: {sample.r2}")
 
-    # Resolve auto extraction settings via quick probe if needed
+    # Resolve per-sample orientation override and auto extraction settings via quick probe if needed
     eff_cfg = ExtractConfig(**extract_cfg.__dict__)
+    if sample.orientation:
+        eff_cfg.orientation = sample.orientation.strip().lower()
     if eff_cfg.mode == "auto" or eff_cfg.orientation == "auto" or eff_cfg.standards_orientation == "auto":
         target_libs = None if "*" in sample.target_libraries else sample.target_libraries
         probe_res = probe_fastq(
@@ -279,11 +281,22 @@ def count_all_samples(
     max_reads: int | None = None,
     log_fn=print,
 ) -> list[dict[str, Any]]:
-    """Count all manifest samples (in parallel across samples when cpus > 1)."""
+    """Count all unique manifest samples (in parallel across samples when cpus > 1).
+
+    Deduplicates entries sharing an identical `sample_id` (e.g. a shared control or T0
+    FASTQ referenced by multiple conditions) so each FASTQ is counted only once.
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
-    if cpus <= 1 or len(samples) <= 1:
-        return [
-            count_sample(
+    unique_samples: list[SampleEntry] = []
+    seen_ids: set[str] = set()
+    for s in samples:
+        if s.sample_id not in seen_ids:
+            seen_ids.add(s.sample_id)
+            unique_samples.append(s)
+
+    if cpus <= 1 or len(unique_samples) <= 1:
+        res_map = {
+            s.sample_id: count_sample(
                 s,
                 registry,
                 extract_cfg,
@@ -292,39 +305,30 @@ def count_all_samples(
                 max_reads=max_reads,
                 log_fn=log_fn,
             )
-            for s in samples
-        ]
+            for s in unique_samples
+        }
+        return [res_map[s.sample_id] for s in samples]
 
-    # Run probe once in main process if extract settings are auto, so workers don't repeat it
+    # Pre-check cache for samples with fully explicit extract settings; samples needing
+    # per-sample auto-probe (e.g. mixed fwd gDNA + revcomp cDNA) resolve inside count_sample.
     eff_cfg = ExtractConfig(**extract_cfg.__dict__)
-    if eff_cfg.mode == "auto" or eff_cfg.orientation == "auto":
-        s0 = samples[0]
-        target_libs = None if "*" in s0.target_libraries else s0.target_libraries
-        probe_res = probe_fastq(
-            s0.r1, registry, r2_path=s0.r2, n_reads=25_000, libraries=target_libs
-        )
-        rec = probe_res["recommended_extract"]
-        if eff_cfg.mode == "auto":
-            eff_cfg.mode = rec["mode"]
-            eff_cfg.r1_offset = rec["r1_offset"] if eff_cfg.r1_offset is None else eff_cfg.r1_offset
-            eff_cfg.r2_offset = rec["r2_offset"] if eff_cfg.r2_offset is None else eff_cfg.r2_offset
-            eff_cfg.barcode_len = rec["barcode_len"] if eff_cfg.barcode_len is None else eff_cfg.barcode_len
-            eff_cfg.flank_5p = rec["flank_5p"] if eff_cfg.flank_5p is None else eff_cfg.flank_5p
-            eff_cfg.flank_3p = rec["flank_3p"] if eff_cfg.flank_3p is None else eff_cfg.flank_3p
-        if eff_cfg.orientation == "auto":
-            eff_cfg.orientation = rec["orientation"]
-        if eff_cfg.standards_orientation == "auto":
-            eff_cfg.standards_orientation = rec["standards_orientation"]
-
     results_by_id: dict[str, dict[str, Any]] = {}
     pending: list[SampleEntry] = []
     map_fp = registry_fingerprint(registry)
-    for s in samples:
+    for s in unique_samples:
+        s_cfg = ExtractConfig(**eff_cfg.__dict__)
+        if s.orientation:
+            s_cfg.orientation = s.orientation.strip().lower()
+        is_explicit = (
+            s_cfg.mode != "auto"
+            and s_cfg.orientation != "auto"
+            and s_cfg.standards_orientation != "auto"
+        )
         counts_file, qc_file = count_paths(cache_dir, s.sample_id)
-        if not force and max_reads is None and counts_file.exists() and qc_file.exists():
+        if is_explicit and not force and max_reads is None and counts_file.exists() and qc_file.exists():
             try:
                 existing_qc = json.loads(qc_file.read_text(encoding="utf-8"))
-                if existing_qc.get("cache_signature") == _cache_signature(s, eff_cfg, map_fp):
+                if existing_qc.get("cache_signature") == _cache_signature(s, s_cfg, map_fp):
                     results_by_id[s.sample_id] = existing_qc
                     log_fn(
                         f"  [cache hit] {s.sample_id}: "

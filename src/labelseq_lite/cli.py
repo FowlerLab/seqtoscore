@@ -9,6 +9,7 @@ from pathlib import Path
 import click
 
 from labelseq_lite import __version__
+from labelseq_lite.barcode_qc import run_barcode_qc_batch
 from labelseq_lite.config import (
     PipelineConfig,
     load_config,
@@ -108,9 +109,12 @@ def cmd_count(
     samples = load_manifest(manifest, data_dir=data_dir)
 
     if sample_index is not None:
-        if not (1 <= sample_index <= len(samples)):
-            raise click.UsageError(f"--sample-index {sample_index} out of range (1..{len(samples)})")
-        samples = [samples[sample_index - 1]]
+        unique_samples = list({s.sample_id: s for s in samples}.values())
+        if not (1 <= sample_index <= len(unique_samples)):
+            raise click.UsageError(
+                f"--sample-index {sample_index} out of range (1..{len(unique_samples)})"
+            )
+        samples = [unique_samples[sample_index - 1]]
     elif sample_id is not None:
         samples = [s for s in samples if s.sample_id == sample_id]
         if not samples:
@@ -268,6 +272,7 @@ def cmd_import_sheet(
 @click.option("--h-rt-score", default="01:00:00", show_default=True)
 @click.option("--job-prefix", default="labelseq", show_default=True)
 @click.option("--project", type=str, default=None, help="Optional SGE project flag (`#$ -P <project>`, e.g. shendure_bbi).")
+@click.option("--bin", "cli_bin", type=str, default=None, help="Explicit path to labelseq-lite executable for SGE compute nodes.")
 def cmd_sge_script(
     manifest: Path,
     map_args: tuple[str, ...],
@@ -282,9 +287,11 @@ def cmd_sge_script(
     h_rt_score: str,
     job_prefix: str,
     project: str | None,
+    cli_bin: str | None,
 ) -> None:
     """Generate SGE array-job (count) + hold_jid (score) submission scripts."""
     samples = load_manifest(manifest, data_dir=data_dir)
+    n_unique = len({s.sample_id for s in samples})
     paths = write_sge_scripts(
         manifest_path=manifest,
         workspace=workspace,
@@ -293,16 +300,84 @@ def cmd_sge_script(
         standards_path=standards,
         config_path=config_path,
         data_dir=data_dir,
-        n_samples=len(samples),
+        n_samples=n_unique,
         mem_count=mem_count,
         mem_score=mem_score,
         h_rt_count=h_rt_count,
         h_rt_score=h_rt_score,
         job_prefix=job_prefix,
         project=project,
+        cli_bin=cli_bin,
     )
     for k, p in paths.items():
         click.echo(f"  {k}: {p}")
+
+
+@main.command("barcode-qc")
+@click.option("--manifest", "manifest_path", type=click.Path(exists=True, path_type=Path), default=None, help="CSV/TSV with columns `sample_name` (or `sample_id`), `r1`, optional `r2`.")
+@click.option("--sample", "sample_args", multiple=True, help="Explicit sample spec `name=r1.fastq.gz[,r2.fastq.gz]` (repeatable).")
+@click.option("--data-dir", type=click.Path(path_type=Path), default=None, help="Base directory for relative FASTQ paths.")
+@click.option("--output-dir", type=click.Path(path_type=Path), required=True, help="Output directory for real barcode counts, summary, and HTML report.")
+@click.option("--barcode-len", type=int, default=None, help="Optional fixed barcode length (auto-detected from PE overlap if omitted).")
+@click.option("--parent-ratio", type=float, default=2.0, show_default=True, help="Minimum parent/child count ratio for 1-bp directional error collapse.")
+@click.option("--cpus", type=int, default=1, show_default=True, help="Parallel worker processes across samples.")
+@click.option("--max-reads", type=int, default=None, help="Limit reads per FASTQ (smoke testing).")
+@click.option("--skip-plots", is_flag=True, help="Skip HTML report plots.")
+def cmd_barcode_qc(
+    manifest_path: Path | None,
+    sample_args: tuple[str, ...],
+    data_dir: Path | None,
+    output_dir: Path,
+    barcode_len: int | None,
+    parent_ratio: float,
+    cpus: int,
+    max_reads: int | None,
+    skip_plots: bool,
+) -> None:
+    """Map-free library barcode diversity QC (PE Q-consensus + 1-bp error-cloud collapse)."""
+    specs: list[tuple[str, Path, Path | None]] = []
+    base_dir = data_dir if data_dir is not None else (manifest_path.parent if manifest_path else Path.cwd())
+
+    if manifest_path is not None:
+        delim = "\t" if manifest_path.suffix.lower() in (".tsv", ".txt") else ","
+        with manifest_path.open("r", encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh, delimiter=delim):
+                norm = {str(k).strip().lower(): ("" if v is None else str(v).strip()) for k, v in row.items() if k}
+                name = norm.get("sample_name") or norm.get("sample_id") or norm.get("sample") or ""
+                r1_s = norm.get("r1") or ""
+                if not name or not r1_s:
+                    continue
+                r1 = Path(r1_s) if Path(r1_s).is_absolute() else (base_dir / r1_s)
+                r2_s = norm.get("r2") or ""
+                r2 = None if not r2_s or r2_s.lower() in ("na", "none", "null") else (
+                    Path(r2_s) if Path(r2_s).is_absolute() else (base_dir / r2_s)
+                )
+                specs.append((name, r1, r2))
+
+    for arg in sample_args:
+        if "=" not in arg:
+            raise click.UsageError(f"--sample must be `name=r1[,r2]`; got {arg!r}")
+        name, paths_s = arg.split("=", 1)
+        parts = [p.strip() for p in paths_s.split(",") if p.strip()]
+        r1 = Path(parts[0]) if Path(parts[0]).is_absolute() else (base_dir / parts[0])
+        r2 = (
+            Path(parts[1]) if Path(parts[1]).is_absolute() else (base_dir / parts[1])
+        ) if len(parts) > 1 else None
+        specs.append((name.strip(), r1, r2))
+
+    if not specs:
+        raise click.UsageError("Provide at least one sample via `--manifest` or `--sample name=r1[,r2]`.")
+
+    run_barcode_qc_batch(
+        specs,
+        output_dir,
+        barcode_len=barcode_len,
+        parent_ratio=parent_ratio,
+        cpus=cpus,
+        max_reads=max_reads,
+        skip_plots=skip_plots,
+        log_fn=click.echo,
+    )
 
 
 if __name__ == "__main__":

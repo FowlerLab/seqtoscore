@@ -428,36 +428,64 @@ def generate_cell_qc(
         plots.append(("Fraction of Variants Recovered", _fig_to_b64(fig)))
         plt.close(fig)
 
-    # 5. Replicate-vs-replicate scatter plots
+    # 5. Replicate-vs-replicate scatter plots (WT score, or log10 frequency for count_only)
     pairs = list(combinations(rep_ids, 2))
-    if pairs and len(variant_df):
+    has_wt_scores = any(f"wt_score_{r}" in variant_df.columns for r in rep_ids)
+    if pairs and len(variant_df) and (has_wt_scores or channels):
         fig, axes = plt.subplots(1, len(pairs), figsize=(4.2 * len(pairs), 3.8), squeeze=False)
+        any_plotted = False
         for idx, (r1, r2) in enumerate(pairs):
             ax = axes[0, idx]
-            c1, c2 = f"wt_score_{r1}", f"wt_score_{r2}"
+            if has_wt_scores:
+                c1, c2 = f"wt_score_{r1}", f"wt_score_{r2}"
+                xlabel, ylabel = f"WT score rep {r1}", f"WT score rep {r2}"
+            else:
+                ch0 = channels[0]
+                c1, c2 = f"freq_{ch0}_{r1}", f"freq_{ch0}_{r2}"
+                xlabel, ylabel = f"log10 freq ({ch0}) rep {r1}", f"log10 freq ({ch0}) rep {r2}"
+            if c1 not in variant_df.columns or c2 not in variant_df.columns:
+                continue
             sub = variant_df[[c1, c2]].apply(pd.to_numeric, errors="coerce").dropna()
+            if not has_wt_scores:
+                sub = sub[(sub[c1] > 0) & (sub[c2] > 0)]
             if len(sub):
+                any_plotted = True
                 x = sub[c1].to_numpy(dtype=float)
                 y = sub[c2].to_numpy(dtype=float)
+                if not has_wt_scores:
+                    x, y = np.log10(x), np.log10(y)
                 ax.scatter(x, y, s=6, alpha=0.35, color="#2b6cb0", edgecolors="none")
                 lo = float(np.nanpercentile(np.concatenate([x, y]), 0.5))
                 hi = float(np.nanpercentile(np.concatenate([x, y]), 99.5))
-                ax.plot([lo, hi], [lo, hi], color="#718096", ls="--", lw=1)
-                ax.set_xlim(lo, hi)
-                ax.set_ylim(lo, hi)
-                corr = rep_corrs.get(f"rep{r1}_vs_rep{r2}", {})
-                pr = corr.get("pearson_r")
-                sr = corr.get("spearman_rho")
+                if hi > lo:
+                    ax.plot([lo, hi], [lo, hi], color="#718096", ls="--", lw=1)
+                    ax.set_xlim(lo, hi)
+                    ax.set_ylim(lo, hi)
+                if has_wt_scores:
+                    corr = rep_corrs.get(f"rep{r1}_vs_rep{r2}", {})
+                    pr = corr.get("pearson_r")
+                    sr = corr.get("spearman_rho")
+                elif len(x) >= 3 and np.std(x) > 0 and np.std(y) > 0:
+                    pr = float(stats.pearsonr(x, y).statistic)
+                    sr = float(stats.spearmanr(x, y).statistic)
+                else:
+                    pr, sr = None, None
                 lbl = f"n={len(sub):,}"
                 if pr is not None:
                     lbl += f"\nr={pr:.3f}, ρ={sr:.3f}"
                 ax.text(0.05, 0.95, lbl, transform=ax.transAxes, va="top", fontsize=8.5,
                         bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "none"})
-            ax.set_xlabel(f"WT score rep {r1}")
-            ax.set_ylabel(f"WT score rep {r2}")
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
             ax.set_title(f"Rep {r1} vs Rep {r2}")
-        fig.tight_layout()
-        plots.append(("Replicate Correlation (WT-Relative Score)", _fig_to_b64(fig)))
+        if any_plotted:
+            fig.tight_layout()
+            title_5 = (
+                "Replicate Correlation (WT-Relative Score)"
+                if has_wt_scores
+                else f"Replicate Correlation (log10 Frequency, {channels[0]})"
+            )
+            plots.append((title_5, _fig_to_b64(fig)))
         plt.close(fig)
 
     # 6. Synonymous vs. Missense vs. Nonsense histogram (WT & Standardized score)
@@ -494,7 +522,9 @@ def generate_cell_qc(
                             color=color,
                             label=f"{cat} (n={len(vals):,}, med={vals.median():.2f})",
                         )
-                ax.axvline(1.0, color="black", ls=":", lw=1.0, label="WT = 1.0")
+                scorer_name = (cell_summary.get("scorer_metadata") or {}).get("scorer", "")
+                wt_ref_val = 0.0 if scorer_name.startswith("enrich2") else 1.0
+                ax.axvline(wt_ref_val, color="black", ls=":", lw=1.0, label=f"WT = {wt_ref_val:.1f}")
                 cls_info = cell_summary.get("classification", {})
                 if p_idx == 0 and cls_info.get("applied"):
                     ax.axvline(cls_info["lower_bound"], color="#2f855a", ls="--", lw=1.0)
