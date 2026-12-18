@@ -1418,6 +1418,44 @@ def test_f8_aa_construct_standards_and_std_suffix_disambiguation(tmp_path: Path)
     assert assigned["*"]["R1027C_std"] == 0.78
 
 
+def test_import_sheet_pipeline_notes_and_reseq_tag(tmp_path: Path):
+    """Verify `import_pooling_sheet` parses `_reseq_<DATE>` / `_repeat_<DATE>` tags in Sample_ID
+    without corrupting replicate numbers, and honors `pipeline_notes` overrides."""
+    from seqtoscore_lite.sge import import_pooling_sheet
+
+    sheet = tmp_path / "12172026_p4_50.csv"
+    sheet.write_text(
+        "Sample_ID,Sample_Name,pipeline_notes\n"
+        "RET_SB2_DMSO_Flag_2_reseq_20261125,RET_SB2_DMSO_Flag_2_reseq_20261125,\n"
+        "RET_SB2_DMSO_Halo_3_repeat_20261125,RET_SB2_DMSO_Halo_3_repeat_20261125,\n"
+        "F8_MAVE2_anti-C1_Q3_Rep2,F8_MAVE2_anti-C1_Q3_Rep2,pipeline=sortseq; library=F8_MAVE2; assay=sortseq; condition=anti-C1; bin=Q3; rep=2\n"
+        "EGFR_pooled_pEM1_1,EGFR_pooled_pEM1_1,pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition=SerumStarve; channel=pEM1; rep=1; reseq_of=20261211\n"
+        "Phix (seqwell),Phix,\n",
+        encoding="utf-8",
+    )
+    rows = import_pooling_sheet(sheet, run_id="20261217")
+    assert len(rows) == 4
+    # 1) _reseq_20261125 -> rep=2 (NOT 20261125!), merge_mode=sum
+    assert rows[0]["replicate"] == "2"
+    assert rows[0]["channel"] == "Flag"
+    assert rows[0]["condition"] == "DMSO"
+    assert rows[0]["merge_mode"] == "sum"
+    # 2) _repeat_20261125 -> rep=3, merge_mode=separate_rep
+    assert rows[1]["replicate"] == "3"
+    assert rows[1]["channel"] == "HT"
+    assert rows[1]["merge_mode"] == "separate_rep"
+    # 3) pipeline_notes sortseq row
+    assert rows[2]["library"] == "F8_MAVE2"
+    assert rows[2]["assay"] == "sortseq"
+    assert rows[2]["condition"] == "anti-C1"
+    assert rows[2]["channel"] == "Q3"
+    assert rows[2]["replicate"] == "2"
+    # 4) pooled library `+` -> `;` and reseq_of -> sum
+    assert rows[3]["library"] == "EGFR_SB1;EGFR_SB2"
+    assert rows[3]["condition"] == "SerumStarve"
+    assert rows[3]["merge_mode"] == "sum"
+
+
 
 
 

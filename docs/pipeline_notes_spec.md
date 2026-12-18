@@ -1,10 +1,39 @@
-# `pipeline_notes` Specification (Shared Across Assays)
+# Wet-Lab Sample Naming & `pipeline_notes` Specification
 
-A single optional **`pipeline_notes`** column added to the lab's Illumina (and PacBio) sequencing sample sheets carries lightweight, human-readable metadata so downstream pipelines and AI agents can auto-build experiment manifests without imposing rigid `Sample_ID` naming rules.
+This guide is the **cheat sheet for wet-lab staff** filling out Illumina (and PacBio) sequencing sample sheets. Following these lightweight conventions lets downstream pipelines (`seqtoscore-lite`, `subassembly_lite`) and AI agents build accurate experiment manifests automatically—with zero manual manifest editing.
 
-- `bcl2fastq` v2.20 and `bcl-convert` ignore unknown columns in `[Data]`, so the same CSV works for demultiplexing and downstream analysis.
-- **Format:** Semicolon-separated `key=value` pairs are recommended (e.g., `pipeline=labelseq; library=RET_SB1; assay=abundance; condition=HSP90i; channel=Flag; rep=1`), followed by any free-text notes. Plain English alone also works—the agentic manifest builder parses both and confirms any ambiguity during its brief interview.
-- Non-pipeline rows (PhiX, one-off QC checks) simply leave `pipeline_notes` blank.
+---
+
+## Quick-Start Rules for Wet-Lab Staff
+
+### Rule 1: Clean `Sample_ID` Naming
+- **Avoid spaces or slashes** (use `_` or `-` so `bcl2fastq` / `bcl-convert` emits clean FASTQ filenames).
+- Include the **library, condition, channel/bin, and replicate**:
+  - Good: `EGFR_SB1_HSP90i_Flag_1`, `RET_SB2_DMSO_Halo_2`, `F8_MAVE2_anti-A2_Q1_Rep1`
+  - Avoid: `Sample 1`, `EGFR Flag rep 1 (new)`
+
+### Rule 2: Encoding Resequencing (`_reseq_<YYYYMMDD>`) vs. Repeats
+- **Deeper re-sequencing of the exact same tubes** (`merge_mode=sum` — raw reads summed with the earlier run before count filtering):
+  - Append **`_reseq_<YYYYMMDD>`** to `Sample_ID` (e.g., `RET_SB2_DMSO_Flag_1_reseq_20261125`) **and/or** include `reseq_of=20261125` in `pipeline_notes`.
+  - Both `Sample_ID` (`_reseq_<DATE>`) and `pipeline_notes` (`reseq_of=<DATE>`) are recognized automatically by `seqtoscore-lite import-sheet` and the agentic manifest builder.
+- **Independent biological repeat** (`merge_mode=separate_rep` — scored as an additional replicate):
+  - Use a new replicate number (e.g., `_4`), append **`_repeat_<YYYYMMDD>`** to `Sample_ID`, or write `repeat_of=20261125` in `pipeline_notes`.
+
+### Rule 3: Fill In the `pipeline_notes` Column (Copy-Paste Templates)
+Add a single **`pipeline_notes`** column to the sample sheet (`bcl2fastq` v2.20 and `bcl-convert` ignore unknown columns in `[Data]`, so including `pipeline_notes` *before* exporting for demultiplexing keeps everything in one `SampleSheet.csv`).
+
+| Assay Type | Copy-Paste `pipeline_notes` Template |
+| :--- | :--- |
+| **LABEL-seq abundance** | `pipeline=labelseq; library=EGFR_SB1; assay=labelseq_abundance; condition=HSP90i; channel=Flag; rep=1` |
+| **LABEL-seq abundance (re-seq)** | `pipeline=labelseq; library=RET_SB2; assay=labelseq_abundance; condition=DMSO; channel=Halo; rep=1; reseq_of=20261125` |
+| **LABEL-seq activity (pooled)** | `pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition=SerumStarve; channel=pEM1; rep=1` |
+| **Sort-seq / FACS (4-bin)** | `pipeline=sortseq; library=F8_MAVE2; assay=sortseq; condition=anti-A2; bin=Q1; rep=1` |
+| **Growth / Selection** | `pipeline=growth; library=GRIN2A_abu; assay=growth; condition=0728Blocker; channel=selected; rep=1` |
+| **Pre-PacBio Barcode QC** | `pipeline=barcode_qc; library=ETV6_Act; stage=pre_pacbio_qc` |
+| **PhiX / PCR test / other** | *(leave blank — automatically skipped)* |
+
+- **Format:** Semicolon-separated `key=value` pairs are recommended, followed by any free-text notes. Plain English alone also works—the agentic manifest builder parses both and confirms any ambiguity during its brief interview.
+- **Keep `bcl2fastq`'s `SampleSheet.csv` immutable:** Include `pipeline_notes` before demuxing whenever possible. If a run was already demuxed without `pipeline_notes`, never edit the demuxer's original `SampleSheet.csv` in place—archive the annotated Google Sheet tab as a read-only copy (e.g., `gsheet_sample_sheet_<run>.csv`) alongside it or inside the experiment output folder.
 
 ---
 
@@ -15,17 +44,17 @@ A single optional **`pipeline_notes`** column added to the lab's Illumina (and P
 | `pipeline` | yes | `labelseq` | Identifies row for `seqtoscore-lite`. |
 | `library` | yes | `RET_SB1`, `ARAF_nterm`, `EGFR_SB1+EGFR_SB2` | Matches the PacBio BC LUT library name (use `+` for pooled sub-libraries in one FASTQ). |
 | `assay` | yes | `labelseq_abundance`, `labelseq_activity`, `labelseq_interaction`, or custom | Determines default channel pair (`Flag/HT`, `pEM1/E40`, `Strep/Flag`). |
-| `condition` | recommended | `No_treatment`, `DMSO`, `HSP90i`, `SerumStarve`, `CIAR`, `LZTR1ko` | Defaults to `No_treatment` if omitted. |
+| `condition` | recommended | `No_treatment`, `DMSO`, `HSP90i`, `SerumStarve`, `CIAR`, `LZTR1ko`, `untreated` | Defaults to `No_treatment` if omitted. |
 | `channel` | yes | `Flag`, `Halo`/`HT`, `pEM1`, `E40`, `Strep` | Numerator or denominator channel. |
 | `rep` | yes | `1`, `2`, `3`, ... | Biological/technical replicate index. |
-| `lut` | optional | `PacBio/260910` | Hints which `raw_data/PacBio/<run>/` BC LUT to use. |
-| `standards` | optional | `standards_v1.csv`, `none` | Versioned CSV in `reference_data/labelseq/`. |
-| `reseq_of` | optional | `261118` | Marks deeper re-sequencing of the same tubes (`merge_mode=sum`); omit or write `repeat_of=261118` for independent repeats (`merge_mode=separate_rep`). |
+| `lut` | optional | `PacBio/260910` | Hints which `raw_data/pacbio/<run>/` BC LUT to use. |
+| `standards` | optional | `20261217_F8_standards.csv`, `none` | Versioned CSV in `reference_data/`. |
+| `reseq_of` | optional | `20261125` | Marks deeper re-sequencing of the same tubes (`merge_mode=sum`); also auto-detected from `_reseq_<DATE>` in `Sample_ID`. Use `repeat_of=<DATE>` for independent repeats (`merge_mode=separate_rep`). |
 
 **Example cells:**
 ```text
-pipeline=labelseq; library=RET_SB1; assay=labelseq_abundance; condition=HSP90i; channel=Flag; rep=1
-pipeline=labelseq; library=RET_SB1; assay=labelseq_abundance; condition=DMSO; channel=Halo; rep=2; reseq_of=261125
+pipeline=labelseq; library=EGFR_SB1; assay=labelseq_abundance; condition=HSP90i; channel=Flag; rep=1
+pipeline=labelseq; library=RET_SB2; assay=labelseq_abundance; condition=DMSO; channel=Halo; rep=2; reseq_of=20261125
 pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition=SerumStarve; channel=pEM1; rep=3; lut=PacBio/260815
 ```
 
@@ -36,15 +65,16 @@ pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition
 | Key | Examples | Notes |
 | :--- | :--- | :--- |
 | `pipeline` | `sortseq` (aliases: `vampseq`, `visseq`, `facs`) | Routes to `seqtoscore-lite` `sortseq` (`weighted_bin`) analysis. |
-| `library` | `F8_Lib4`, `F9_Tile1` | Library or tile identifier. |
-| `assay` | `anti-A2`, `anti-C1`, `abundance` | Antibody / reporter stain. |
-| `bin` | `Q1`, `Q2`, `Q3`, `Q4`, `unsorted` | Sort gate / bin. |
+| `library` | `F8_MAVE2`, `F9_Tile1` | Library or tile identifier. |
+| `assay` | `sortseq` | Canonical preset name (`weighted_bin` scorer). |
+| `condition` | `anti-A2`, `anti-C1`, `abundance` | Antibody / reporter stain or sort condition. |
+| `bin` (or `channel`) | `Q1`, `Q2`, `Q3`, `Q4`, `unsorted` | Sort gate / bin. |
 | `rep` | `1`, `2`, `3` | Replicate index. |
-| `cell_count` | `250000` | Optional sorted cell count for bin weighting. |
+| `cell_count` | `250000` | Optional sorted cell count for QC / custom bin weighting. |
 
 **Example cell:**
 ```text
-pipeline=sortseq; library=F8_MAVE1; assay=anti-A2; bin=Q1; rep=1; cell_count=300000
+pipeline=sortseq; library=F8_MAVE2; assay=sortseq; condition=anti-A2; bin=Q1; rep=1; cell_count=300000
 ```
 
 ---

@@ -128,10 +128,34 @@ echo "Submitted Stage 2 score job: $SCORE_JID (waiting on $COUNT_JID)"
     }
 
 
+_RESEQ_TAG_RE = re.compile(r"[_\s-]+reseq[_\s-]*(\d{6,8})\b", re.IGNORECASE)
+_REPEAT_TAG_RE = re.compile(r"[_\s-]+repeat[_\s-]*(\d{6,8})\b", re.IGNORECASE)
+
+
+def parse_pipeline_notes(notes: str) -> dict[str, str]:
+    """Parse semicolon-separated `key=value` pairs from a `pipeline_notes` cell."""
+    out: dict[str, str] = {}
+    if not notes or not notes.strip():
+        return out
+    for part in notes.split(";"):
+        tok = part.strip()
+        if "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        k_clean = k.strip().lower()
+        v_clean = v.strip()
+        if k_clean and v_clean:
+            out[k_clean] = v_clean
+    return out
+
+
 def _guess_metadata_from_sample_name(name: str) -> tuple[str, str, int, str]:
     """Best-effort heuristic to parse (assay, channel, replicate, condition) from lab sample names."""
     s = name.strip()
-    low = s.lower()
+    # Strip trailing `_reseq_<DATE>` / `_repeat_<DATE>` tags before inferring replicate index
+    s_core = _RESEQ_TAG_RE.sub("", s)
+    s_core = _REPEAT_TAG_RE.sub("", s_core).strip(" _-")
+    low = s_core.lower()
 
     # Channel & assay
     m_bin = re.search(r"(?:^|[_\s-])(q[1-4]|bin[1-4])(?:[_\s-]|$)", low)
@@ -212,6 +236,7 @@ def import_pooling_sheet(
         else header.index("sample name")
     )
     proj_col = header.index("sample_project") if "sample_project" in header else None
+    notes_col = header.index("pipeline_notes") if "pipeline_notes" in header else None
 
     fastqs: list[Path] = []
     if fastq_dir is not None and fastq_dir.exists():
@@ -227,10 +252,42 @@ def import_pooling_sheet(
         if not raw_name or raw_name.lower().startswith("phix"):
             continue
         proj = row[proj_col].strip() if proj_col is not None and proj_col < len(row) else ""
-        if project_filter and project_filter.lower() not in (raw_name + " " + proj).lower():
+        notes_raw = row[notes_col].strip() if notes_col is not None and notes_col < len(row) else ""
+        notes = parse_pipeline_notes(notes_raw)
+        if project_filter and project_filter.lower() not in (raw_name + " " + proj + " " + notes_raw).lower():
             continue
 
         assay, channel, rep, cond = _guess_metadata_from_sample_name(raw_name)
+        lib = default_library
+        merge_mode = "sum"
+
+        if _REPEAT_TAG_RE.search(raw_name):
+            merge_mode = "separate_rep"
+        elif _RESEQ_TAG_RE.search(raw_name):
+            merge_mode = "sum"
+
+        if notes:
+            if "library" in notes:
+                lib = notes["library"].replace("+", ";")
+            if "assay" in notes:
+                assay = notes["assay"]
+            if "condition" in notes:
+                cond = notes["condition"]
+            if "channel" in notes:
+                channel = notes["channel"]
+            elif "bin" in notes:
+                channel = notes["bin"]
+            if "rep" in notes or "replicate" in notes:
+                rep_s = notes.get("rep") or notes.get("replicate", "")
+                if rep_s.isdigit():
+                    rep = int(rep_s)
+            if "merge_mode" in notes and notes["merge_mode"].lower() in ("sum", "separate_rep"):
+                merge_mode = notes["merge_mode"].lower()
+            elif "repeat_of" in notes:
+                merge_mode = "separate_rep"
+            elif "reseq_of" in notes:
+                merge_mode = "sum"
+
         clean_prefix = sanitize_key(raw_name).lower()
 
         r1_match, r2_match = "", ""
@@ -247,7 +304,7 @@ def import_pooling_sheet(
 
         out_rows.append(
             {
-                "library": default_library,
+                "library": lib,
                 "assay": assay,
                 "condition": cond,
                 "replicate": str(rep),
@@ -255,7 +312,7 @@ def import_pooling_sheet(
                 "run_id": rid,
                 "r1": r1_match or f"TODO_{sanitize_key(raw_name)}_R1.fastq.gz",
                 "r2": r2_match,
-                "merge_mode": "sum",
+                "merge_mode": merge_mode,
                 "sample_id": sanitize_key(f"{rid}__{raw_name}"),
             }
         )

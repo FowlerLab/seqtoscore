@@ -55,6 +55,21 @@ uv run seqtoscore-lite sge-script manifest.csv --config config.yaml \
   --output-dir /shared/pipeline_outputs/LABELSEQ/20261118_sbg_my_expt/sge
 ```
 
+## For Wet-Lab Staff: Sample Naming & Sample Sheets (4 Quick Rules)
+
+You do **not** need to hand-build an experiment manifest for `seqtoscore-lite`. Just follow four simple habits when filling out the lab sequencing sample sheet:
+
+1. **Keep `Sample_ID` clean (no spaces):** Use letters, numbers, `_`, or `-` and include the library, condition, channel/bin, and replicate (e.g., `EGFR_SB1_HSP90i_Flag_1`, `F8_MAVE2_anti-A2_Q1_Rep1`).
+2. **Tag re-sequenced samples with `_reseq_<YYYYMMDD>`:** If you are sequencing the **exact same tubes deeper** from an earlier run, append `_reseq_<YYYYMMDD>` to `Sample_ID` (e.g., `RET_SB2_DMSO_Flag_1_reseq_20261125`) — the pipeline automatically sums reads with the earlier run (`merge_mode=sum`) before applying count cutoffs. For an **independent biological repeat**, use `_repeat_<YYYYMMDD>` (or a new replicate number) so it is scored as a separate replicate (`merge_mode=separate_rep`).
+3. **Fill in the `pipeline_notes` column** with semicolon-separated `key=value` tags (`bcl2fastq` and `bcl-convert` ignore this column automatically, so it stays right in the demux sample sheet):
+   - **LABEL-seq:** `pipeline=labelseq; library=RET_SB2; assay=labelseq_abundance; condition=DMSO; channel=Flag; rep=1; reseq_of=20261125`
+   - **Sort-seq / FACS:** `pipeline=sortseq; library=F8_MAVE2; assay=sortseq; condition=anti-A2; bin=Q1; rep=1`
+   - **Growth / Selection:** `pipeline=growth; library=GRIN2A_abu; assay=growth; condition=0728Blocker; channel=selected; rep=1`
+   - **Pre-PacBio Barcode QC:** `pipeline=barcode_qc; library=ETV6_Act; stage=pre_pacbio_qc`
+4. **Leave non-pipeline rows blank:** PhiX, one-off PCR tests, and unrelated controls leave `pipeline_notes` empty and are automatically skipped.
+
+See [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the full copy-paste cheat sheet and field reference.
+
 ## Documentation
 
 - [docs/usage.md](docs/usage.md) — Input schemas, CLI reference, outputs (`score_*` & `std_score_*`), and troubleshooting
