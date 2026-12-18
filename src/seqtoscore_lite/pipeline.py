@@ -161,6 +161,9 @@ def _assemble_cell_barcode_table(
         unresolved_coll_bcs = set(lib_df.loc[lib_df["collision"], "barcode"])
         if "softfilter_collision" in lib_df.columns:
             softfilter_coll_bcs = set(lib_df.loc[lib_df["softfilter_collision"], "barcode"])
+    std_name_by_bc: dict[str, str] = {}
+    if registry.standards_df is not None and len(registry.standards_df):
+        std_name_by_bc = dict(zip(registry.standards_df["barcode"], registry.standards_df["name"]))
 
     # Accumulate raw counts per (barcode, source, raw_variant, collision, softfilter_collision)
     bc_meta: dict[str, tuple[str, str, bool, bool]] = {}
@@ -194,6 +197,8 @@ def _assemble_cell_barcode_table(
                         cfg.filters.drop_softfilter_collisions and is_sf
                     )
                 else:
+                    if bc in std_name_by_bc:
+                        raw_var = std_name_by_bc[bc]
                     is_sf = False
                     eff_coll = bool(coll)
 
