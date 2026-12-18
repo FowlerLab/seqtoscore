@@ -330,14 +330,27 @@ def load_standards(path: Path) -> tuple[pd.DataFrame, dict[str, dict[str, float]
     lower_map = {c.lower(): c for c in df.columns}
 
     bc_col = lower_map.get("barcode") or lower_map.get("bc")
-    name_col = lower_map.get("name") or lower_map.get("variant") or lower_map.get("standard")
+    name_col = (
+        lower_map.get("name")
+        or lower_map.get("variant")
+        or lower_map.get("standard")
+        or lower_map.get("aa_construct")
+        or lower_map.get("aachanges")
+    )
     if bc_col is None or name_col is None:
         raise ValueError(
-            f"standards.csv ({p}) requires 'barcode' and 'name' (or 'variant') columns; got {list(df.columns)}"
+            f"standards.csv ({p}) requires 'barcode' and 'name' (or 'variant'/'aa_construct') columns; got {list(df.columns)}"
         )
 
     role_col = lower_map.get("role")
     assigned_by_assay: dict[str, dict[str, float]] = {}
+
+    def _norm_std_name(raw_nm: Any) -> str:
+        nm = str(raw_nm).strip()
+        # Keep spike-in WT standards distinct from endogenous library WT rows
+        if nm.upper() == "WT":
+            return "WT_std"
+        return nm
 
     def _infer_role(name: str, raw_role: str) -> str:
         r = raw_role.strip().lower()
@@ -352,7 +365,7 @@ def load_standards(path: Path) -> tuple[pd.DataFrame, dict[str, dict[str, float]
         assay_col = lower_map["assay"]
         val_col = lower_map.get("assigned_value") or lower_map["assigned"]
         for _, row in df.iterrows():
-            nm = str(row[name_col]).strip()
+            nm = _norm_std_name(row[name_col])
             assay = str(row[assay_col]).strip().lower()
             val = pd.to_numeric(row[val_col], errors="coerce")
             if assay and pd.notna(val):
@@ -370,7 +383,7 @@ def load_standards(path: Path) -> tuple[pd.DataFrame, dict[str, dict[str, float]
                 assay_name = cl[len("assigned_") :]
             if assay_name:
                 for _, row in df.iterrows():
-                    nm = str(row[name_col]).strip()
+                    nm = _norm_std_name(row[name_col])
                     val = pd.to_numeric(row[col], errors="coerce")
                     if pd.notna(val):
                         assigned_by_assay.setdefault(assay_name, {})[nm] = float(val)
@@ -382,7 +395,7 @@ def load_standards(path: Path) -> tuple[pd.DataFrame, dict[str, dict[str, float]
         if not bc or bc == "NAN" or bc in seen:
             continue
         seen.add(bc)
-        nm = str(row[name_col]).strip()
+        nm = _norm_std_name(row[name_col])
         raw_role = "" if role_col is None or pd.isna(row[role_col]) else str(row[role_col])
         out_rows.append({"barcode": bc, "name": nm, "role": _infer_role(nm, raw_role)})
 

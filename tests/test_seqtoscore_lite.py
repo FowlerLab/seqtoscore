@@ -1392,6 +1392,28 @@ def test_provenance_verify_and_multiuser_catalog(tmp_path: Path):
     assert any("missing file on disk" in e for e in v_bad["errors"])
 
 
+def test_f8_aa_construct_standards_and_wt_disambiguation(tmp_path: Path):
+    """Verify F8-style standards CSV (`aa_construct` column, bare `WT` row) loads cleanly
+    and disambiguates spike-in WT -> `WT_std` without merging into endogenous library WT."""
+    from seqtoscore_lite.maps import load_standards
+
+    std_csv = tmp_path / "20261217_F8_standards.csv"
+    std_csv.write_text(
+        "barcode,reads,aa_construct,kind\n"
+        "GAATGTTTTTATGTTT,15193,WT,wild type\n"
+        "AAGTTTTTATTTTTAC,27726,A415V,missense\n"
+        "ATGCTGAGTAGTCTTA,29949,K1306del,in-frame deletion\n",
+        encoding="utf-8",
+    )
+    std_df, assigned = load_standards(std_csv)
+    assert assigned == {}
+    by_bc = std_df.set_index("barcode")["name"].to_dict()
+    assert by_bc["GAATGTTTTTATGTTT"] == "WT_std"
+    assert by_bc["AAGTTTTTATTTTTAC"] == "A415V"
+    assert by_bc["ATGCTGAGTAGTCTTA"] == "K1306del"
+
+
+
 
 
 
