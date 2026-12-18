@@ -201,6 +201,75 @@ def _guess_metadata_from_sample_name(name: str) -> tuple[str, str, int, str]:
     return assay, channel, rep, cond
 
 
+def _sheet_has_pipeline_notes(path: Path) -> bool:
+    """Return True if a CSV/TSV sample sheet header contains a `pipeline_notes` column."""
+    delim = "\t" if path.suffix.lower() in (".tsv", ".txt") else ","
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as fh:
+            for idx, row in enumerate(csv.reader(fh, delimiter=delim)):
+                if idx > 100:
+                    break
+                norm = [c.strip().lower() for c in row]
+                if ("sample_id" in norm or "sample_name" in norm or "sample name" in norm):
+                    return "pipeline_notes" in norm
+    except Exception:
+        return False
+    return False
+
+
+def find_run_sample_sheet(run_dir: Path) -> Path:
+    """Resolve the best sample sheet inside an Illumina run directory.
+
+    Supports both workflows seamlessly:
+      1. Future bcl-convert/bcl2fastq demux wrapper: `SampleSheet.csv` (or `*SampleSheet*.csv`)
+         already containing a `pipeline_notes` column -> returned first.
+      2. Retrospective runs: archived Google Sheet export (`gsheet*.csv`, e.g.,
+         `gsheet_sample_sheet_<run>.csv`) -> preferred over a bare demux `SampleSheet.csv`
+         lacking `pipeline_notes`.
+      3. Legacy fallback: bare `SampleSheet.csv` (or any `*sample*sheet*.csv`).
+    """
+    d = Path(run_dir)
+    if d.is_file():
+        return d
+    if not d.is_dir():
+        raise FileNotFoundError(f"Run directory or sample sheet not found: {d}")
+
+    csvs = sorted(
+        [p for p in d.iterdir() if p.is_file() and p.suffix.lower() in (".csv", ".tsv")]
+    )
+    demux_sheets = [
+        p for p in csvs if "samplesheet" in p.name.lower() and not p.name.lower().startswith("gsheet")
+    ]
+    gsheet_exports = [p for p in csvs if p.name.lower().startswith("gsheet")]
+    other_sheets = [
+        p for p in csvs if "sample" in p.name.lower() and "sheet" in p.name.lower()
+        and p not in demux_sheets and p not in gsheet_exports
+    ]
+
+    # 1. Demux SampleSheet.csv that already carries pipeline_notes (future integrated demux)
+    for p in demux_sheets:
+        if _sheet_has_pipeline_notes(p):
+            return p
+
+    # 2. Archived Google Sheet export (retrospective gsheet_sample_sheet_*.csv)
+    for p in gsheet_exports:
+        if _sheet_has_pipeline_notes(p):
+            return p
+    if gsheet_exports:
+        return gsheet_exports[0]
+
+    # 3. Any other annotated sample sheet, else bare demux SampleSheet.csv
+    for p in other_sheets:
+        if _sheet_has_pipeline_notes(p):
+            return p
+    if demux_sheets:
+        return demux_sheets[0]
+    if other_sheets:
+        return other_sheets[0]
+
+    raise FileNotFoundError(f"No sample sheet CSV/TSV found in run directory: {d}")
+
+
 def import_pooling_sheet(
     sheet_path: Path,
     *,
@@ -209,8 +278,16 @@ def import_pooling_sheet(
     project_filter: str | None = None,
     default_library: str = "library1",
 ) -> list[dict[str, str]]:
-    """Parse a lab NextSeq pooling sheet CSV/TSV export into draft manifest rows."""
-    p = Path(sheet_path)
+    """Parse a lab NextSeq pooling sheet CSV/TSV export (or Illumina run directory) into draft manifest rows."""
+    raw_in = Path(sheet_path)
+    if raw_in.is_dir():
+        p = find_run_sample_sheet(raw_in)
+        if fastq_dir is None:
+            fastq_dir = raw_in
+        if run_id is None:
+            run_id = sanitize_key(raw_in.name)
+    else:
+        p = raw_in
     delim = "\t" if p.suffix.lower() in (".tsv", ".txt") else ","
     raw_rows: list[list[str]] = []
     with p.open("r", encoding="utf-8-sig", newline="") as fh:

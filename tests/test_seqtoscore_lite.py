@@ -1456,6 +1456,55 @@ def test_import_sheet_pipeline_notes_and_reseq_tag(tmp_path: Path):
     assert rows[3]["merge_mode"] == "sum"
 
 
+def test_find_run_sample_sheet_retrospective_and_future_demux(tmp_path: Path):
+    """Verify run-directory sample-sheet resolution handles both:
+      - Future bcl-convert demux (SampleSheet.csv with pipeline_notes -> preferred)
+      - Retrospective runs (bare SampleSheet.csv + archived gsheet_sample_sheet_*.csv -> prefers gsheet)
+      - Legacy runs (bare SampleSheet.csv only -> falls back cleanly)."""
+    from seqtoscore_lite.sge import find_run_sample_sheet, import_pooling_sheet
+
+    # 1. Future demux: SampleSheet.csv already has pipeline_notes
+    d_future = tmp_path / "20261222_future"
+    d_future.mkdir()
+    (d_future / "SampleSheet.csv").write_text(
+        "[Data]\nSample_ID,index,index2,pipeline_notes\n"
+        "EGFR_SB2_DMSO_Flag_1,AAAA,TTTT,pipeline=labelseq; library=EGFR_SB2; assay=labelseq_abundance; condition=DMSO; channel=Flag; rep=1\n",
+        encoding="utf-8",
+    )
+    (d_future / "gsheet_sample_sheet_20261222.csv").write_text(
+        "Sample_ID,pipeline_notes\nEGFR_SB2_DMSO_Flag_1,pipeline=labelseq; library=OLD\n",
+        encoding="utf-8",
+    )
+    assert find_run_sample_sheet(d_future).name == "SampleSheet.csv"
+
+    # 2. Retrospective run: bare SampleSheet.csv + archived gsheet_sample_sheet_*.csv
+    d_retro = tmp_path / "20261217_retro"
+    d_retro.mkdir()
+    (d_retro / "SampleSheet.csv").write_text(
+        "[Data]\nSample_ID,index,index2\nRET_SB2_DMSO_Flag_1,AAAA,TTTT\n",
+        encoding="utf-8",
+    )
+    (d_retro / "gsheet_sample_sheet_20261217.csv").write_text(
+        "Sample_ID,pipeline_notes\n"
+        "RET_SB2_DMSO_Flag_1,pipeline=labelseq; library=RET_SB2; assay=labelseq_abundance; condition=DMSO; channel=Flag; rep=1; reseq_of=20261125\n",
+        encoding="utf-8",
+    )
+    assert find_run_sample_sheet(d_retro).name == "gsheet_sample_sheet_20261217.csv"
+    rows = import_pooling_sheet(d_retro)
+    assert len(rows) == 1
+    assert rows[0]["library"] == "RET_SB2"
+    assert rows[0]["run_id"] == "20261217_retro"
+
+    # 3. Legacy fallback: bare SampleSheet.csv only
+    d_legacy = tmp_path / "20261118_legacy"
+    d_legacy.mkdir()
+    (d_legacy / "SampleSheet.csv").write_text(
+        "[Data]\nSample_ID,index,index2\nRET_SB1_HSp90_Flag_2,AAAA,TTTT\n",
+        encoding="utf-8",
+    )
+    assert find_run_sample_sheet(d_legacy).name == "SampleSheet.csv"
+
+
 
 
 
