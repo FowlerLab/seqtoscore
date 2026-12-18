@@ -347,9 +347,12 @@ def load_standards(path: Path) -> tuple[pd.DataFrame, dict[str, dict[str, float]
 
     def _norm_std_name(raw_nm: Any) -> str:
         nm = str(raw_nm).strip()
-        # Keep spike-in WT standards distinct from endogenous library WT rows
+        # Suffix every spike-in standard with `_std` (unless already suffixed)
+        # so standards never merge into endogenous library variants (e.g., WT, Y1018F, R1027C).
         if nm.upper() == "WT":
             return "WT_std"
+        if not nm.lower().endswith("_std"):
+            return f"{nm}_std"
         return nm
 
     def _infer_role(name: str, raw_role: str) -> str:

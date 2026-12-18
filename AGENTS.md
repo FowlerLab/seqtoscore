@@ -87,7 +87,8 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite barcode-qc \
 See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the shared cluster layout (`raw_data/`, `reference_data/`, `pipeline_outputs/{LABELSEQ,SORTSEQ,GROWTH,LibraryBuild}/<expt>/`) and plain-language prompts.
 
 ### Cluster Rules (Strict)
-- **Never write outside the user's approved directories** (keep `uv`, caches, repo, SGE logs, and `pipeline_outputs/` strictly inside approved paths; treat `raw_data/` as strictly read-only).
+- **Never write, modify, move, or delete any file outside the user's home directory (`$HOME` / `~`) or `/net/fowler/vol1/shared/pipeline_outputs/`** (unless the user explicitly approves an additional target path in the session). Keep `uv`, caches (`XDG_CACHE_HOME`, `MPLCONFIGDIR`), repos, and scratch scripts inside `$HOME` (or compute-node `$TMPDIR`), and write pipeline runs strictly inside `/net/fowler/vol1/shared/pipeline_outputs/`.
+- **Treat `raw_data/` and `reference_data/` as strictly read-only** — never modify, rename, or delete any file inside them.
 - **Never run heavy counting/scoring on a login node** (`nexus3`). Use **SGE (`qsub`)** array jobs or an allocated `qlogin` compute node.
 - **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`).
 
