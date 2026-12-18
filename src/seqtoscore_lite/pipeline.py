@@ -63,6 +63,7 @@ def _assemble_cell_barcode_table(
     library: str,
     assay: str,
     entries: list[SampleEntry],
+    registry: BarcodeRegistry,
     cfg: PipelineConfig,
     cache_dir: Path,
 ) -> tuple[pd.DataFrame, list[int], list[str], list[dict[str, Any]]]:
@@ -113,8 +114,19 @@ def _assemble_cell_barcode_table(
     else:
         channels = cfg_channels
 
-    # Accumulate raw counts per (barcode, source, raw_variant, collision) across slots
-    bc_meta: dict[str, tuple[str, str, bool]] = {}
+    # Resolve unresolved vs. softfilter-resolved collisions from the live registry so
+    # toggling `filters.drop_softfilter_collisions` works immediately on cached Stage 1 counts.
+    has_lib_map = library in registry.library_maps
+    unresolved_coll_bcs: set[str] = set()
+    softfilter_coll_bcs: set[str] = set()
+    if has_lib_map:
+        lib_df = registry.library_maps[library]
+        unresolved_coll_bcs = set(lib_df.loc[lib_df["collision"], "barcode"])
+        if "softfilter_collision" in lib_df.columns:
+            softfilter_coll_bcs = set(lib_df.loc[lib_df["softfilter_collision"], "barcode"])
+
+    # Accumulate raw counts per (barcode, source, raw_variant, collision, softfilter_collision)
+    bc_meta: dict[str, tuple[str, str, bool, bool]] = {}
     slot_counts: dict[tuple[int, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     sample_qcs: list[dict[str, Any]] = []
     seen_qc_ids: set[str] = set()
@@ -137,14 +149,25 @@ def _assemble_cell_barcode_table(
                 sub["barcode"], sub["source"], sub["raw_variant"], sub["collision"], sub["count"]
             ):
                 slot_dict[bc] += int(cnt)
-                if bc not in bc_meta:
-                    bc_meta[bc] = (src, raw_var, bool(coll))
+                if src == "library" and has_lib_map:
+                    is_sf = bc in softfilter_coll_bcs
+                    eff_coll = (bc in unresolved_coll_bcs) or (
+                        cfg.filters.drop_softfilter_collisions and is_sf
+                    )
                 else:
-                    p_src, p_var, p_coll = bc_meta[bc]
+                    is_sf = False
+                    eff_coll = bool(coll)
+
+                if bc not in bc_meta:
+                    bc_meta[bc] = (src, raw_var, eff_coll, is_sf)
+                else:
+                    p_src, p_var, p_coll, p_sf = bc_meta[bc]
                     if p_var != raw_var:
-                        bc_meta[bc] = (p_src, p_var, True)
-                    elif coll and not p_coll:
-                        bc_meta[bc] = (p_src, p_var, True)
+                        bc_meta[bc] = (p_src, p_var, True, p_sf or is_sf)
+                    elif eff_coll and not p_coll:
+                        bc_meta[bc] = (p_src, p_var, True, p_sf or is_sf)
+                    elif is_sf and not p_sf:
+                        bc_meta[bc] = (p_src, p_var, p_coll, True)
 
     all_bcs = sorted(bc_meta.keys())
     if not all_bcs:
@@ -155,7 +178,7 @@ def _assemble_cell_barcode_table(
     id_cache: dict[tuple[str, str], Any] = {}
     records: list[dict[str, Any]] = []
     for bc in all_bcs:
-        src, raw_var, coll = bc_meta[bc]
+        src, raw_var, coll, is_sf = bc_meta[bc]
         ckey = (src, raw_var)
         cv = id_cache.get(ckey)
         if cv is None:
@@ -168,6 +191,7 @@ def _assemble_cell_barcode_table(
             "raw_variant": raw_var,
             "source": src,
             "collision": coll,
+            "softfilter_collision": is_sf,
             "variant": cv.variant,
             "hgvs_p": cv.hgvs_p,
             "mutation_type": cv.mutation_type,
@@ -236,7 +260,7 @@ def score_cell(
 
     assay_cfg = cfg.get_assay_config(assay)
     bc_df, rep_ids, channels, sample_qcs = _assemble_cell_barcode_table(
-        library, assay, entries, cfg, cache_dir
+        library, assay, entries, registry, cfg, cache_dir
     )
 
     # 1. Core scoring (pluggable Scorer)

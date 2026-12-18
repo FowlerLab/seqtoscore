@@ -261,7 +261,7 @@ def load_library_map(path: Path, library_name: str | None = None) -> tuple[str, 
 
         barcodes: list[str] = []
         variants: list[str] = []
-        collisions: list[bool] = []
+        softfilter_collisions: list[bool] = []
         sizes: list[int] = []
 
         for row in reader:
@@ -272,7 +272,7 @@ def load_library_map(path: Path, library_name: str | None = None) -> tuple[str, 
                 continue
             var = row[var_col].strip()
             coll_raw = row[coll_col].strip().lower() if coll_col is not None and coll_col < len(row) else ""
-            is_coll = coll_raw in ("collision", "true", "1", "yes")
+            is_sf_coll = coll_raw in ("collision", "true", "1", "yes")
             sz = 0
             if size_col is not None and size_col < len(row):
                 try:
@@ -281,19 +281,23 @@ def load_library_map(path: Path, library_name: str | None = None) -> tuple[str, 
                     sz = 0
             barcodes.append(bc)
             variants.append(var)
-            collisions.append(is_coll)
+            softfilter_collisions.append(is_sf_coll)
             sizes.append(sz)
 
     df = pd.DataFrame(
         {
             "barcode": barcodes,
             "raw_variant": variants,
-            "collision": collisions,
+            "collision": False,
+            "softfilter_collision": softfilter_collisions,
             "size": sizes,
         }
     )
 
-    # Mark barcodes mapping to >1 distinct variant inside this map as collisions
+    # Mark ONLY true unresolved duplicate barcodes (>1 distinct variant in this map) as collisions.
+    # Pre-resolved dominant-cluster tags (`collision="collision"` on unique-barcode rows in
+    # subassembly-lite/pacybara `*_softfilter.csv.gz`) stay in `softfilter_collision` and are kept
+    # by default unless `filters.drop_softfilter_collisions=True`.
     if len(df):
         vc = df.groupby("barcode")["raw_variant"].nunique()
         multi_bcs = set(vc[vc > 1].index)

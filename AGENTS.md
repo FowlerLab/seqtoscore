@@ -51,8 +51,9 @@ seqtoscore-lite/
 - **`barcode-qc`** (top-level CLI subcommand for map-free pre-PacBio library barcode diversity QC)
 
 **Aggregation levels (explicitly documented for users):**
-- `ratio` and `weighted_bin` score each **barcode** first, flag outlier barcodes, then aggregate (`mean`/`median`) barcodes → variant.
-- `enrich2` (`enrich2_ratio` / `enrich2_wls`) filters collisions & outlier barcodes, then **sums counts per variant** and computes Enrich2 log-ratios/WLS + exact Poisson/WLS SEs at variant level (matching Rubin et al., 2017).
+- `ratio` (`labelseq_*`) scores each **barcode** first, flags outlier barcodes, then aggregates (`mean`/`median`) barcodes → variant.
+- `weighted_bin` (`sortseq`) filters collisions, low-count, & outlier barcodes, then **sums passing bin counts per variant** and computes variant-level weighted bin scores (standard VAMP-seq / Matreyek et al. 2018 math).
+- `enrich2` (`growth`: `enrich2_ratio` / `enrich2_wls`) filters collisions & outlier barcodes, then **sums counts per variant** and computes Enrich2 log-ratios/WLS + exact Poisson/WLS SEs at variant level (matching Rubin et al., 2017).
 
 ## 4. Essential Commands
 
@@ -100,6 +101,8 @@ See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [
 
 - **Option B variant counts & frequencies:** `count_<ch>_j` and `freq_<ch>_j` in `variant_scores.tsv` are **pre-filter raw summed reads/frequencies** per variant per replicate per channel; exact per-barcode counts and filter flags live in `barcode_scores.tsv.gz`.
 - **Unified score tracks:** `variant_scores.tsv` emits the primary assay track `score_*` (`score_1..k`, `score_mean`, `score_sd`, `score_se`, `score_ci_low`, `score_ci_high`, `score_n_reps`, plus `se_1..k` for Enrich2) and the universal standardized track `std_score_*` whenever `standards.csv` provides assigned values for the assay (works for LABEL-seq, `sortseq`/VAMP-seq, and `growth`).
+- **Collision semantics:** True unresolved collisions (a barcode mapping to >1 variant in a LUT, across runs, across pooled libraries, or against `standards.csv`) are always dropped (`filters.drop_collisions: true`). Pre-resolved dominant-cluster provenance tags (`collision="collision"` on unique-barcode rows in `subassembly_lite`/`pacybara` `*_softfilter.csv.gz`) are **kept by default** (`filters.drop_softfilter_collisions: false`, toggleable in Stage 2 without recounting).
+- **Mid-codon stop-indel safety (`identity.py`):** Adjacent stop+deletion calls (`X_n*|Z_{n+1}-`) are classified as `X_n_Z_{n+1}delins*` (`mutation_type="delins_stop"`, `variant_category="other"`) rather than collapsed into single-codon `nonsense` (`X_n*`), preventing mid-codon artifacts or legacy `pacybara` `+2` bp shifted deletions from contaminating nonsense scores or `wt_nonsense` normalization.
 - **Gain correction scale guard:** Replicate covariance gain correction (`log10` transform) only runs on strictly positive ratio scales (`supports_gain_correction=True`); it is automatically skipped on `sortseq` (`wt_nonsense`) and `enrich2` (log-space) scores.
 - **Atomic cache writes:** Never write directly to `counts/<sample>.counts.tsv.gz`; always write to a PID-scoped `.tmp` file and `os.replace()`.
 - **Lazy Matplotlib import:** Keep `matplotlib` imported inside plotting functions (`qc.py`, `barcode_qc.py`).

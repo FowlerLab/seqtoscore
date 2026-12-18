@@ -215,7 +215,8 @@ class ExtractConfig:
 class FilterConfig:
     """Per-barcode and per-variant QC filtering thresholds."""
 
-    drop_collisions: bool = True
+    drop_collisions: bool = True  # drop true unresolved multi-variant / cross-library collisions
+    drop_softfilter_collisions: bool = False  # keep pre-resolved dominant-cluster softfilter tags by default
     min_count: int = 10
     min_freq: float = 0.0
     outlier_enabled: bool = True

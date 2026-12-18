@@ -22,6 +22,7 @@ CATEGORY_MAP = {
     "missense": "missense",
     "deletion": "3nt deletion",
     "delins_2for1": "3nt deletion",
+    "delins_stop": "other",
     "nonsense": "nonsense",
     "frame shift": "frameshift",
     "standard": "standard",
@@ -81,9 +82,10 @@ def _hgvs_part(part: str, offset: int = 0) -> str | None:
 def parse_variant_spec(raw_variant: str | None, source: str = "library") -> tuple[str, tuple]:
     """Parse an `aaChanges` string into `(mutation_type, spec)`.
 
-    Follows Simon et al. (2026) canonical protein-consequence rules:
+    Follows canonical protein-consequence rules:
       - Mid-codon 3-nt deletions (`X_n_Y | Z_{n+1}_-`) collapse to `X_n_-` if Y==Z,
-        `Z_{n+1}_-` if Y==X, `X_n_*` if Y==*, else `X_n_Z_{n+1}delinsY`.
+        `Z_{n+1}_-` if Y==X, `X_n_Z_{n+1}delins*` (`category="other"`, never collapsed into
+        single-codon `nonsense`) if Y==*, else `X_n_Z_{n+1}delinsY`.
       - Synonymous substitutions (`L155L`) stay distinct per-position from `WT`.
       - Failed calls (`""`, `"NA"`, `"nan"`) become `"unknown"` (never folded into WT).
     """
@@ -131,7 +133,9 @@ def parse_variant_spec(raw_variant: str | None, source: str = "library") -> tupl
                 x, n, y = sub
                 z, m_pos = dl[0], dl[1]
                 if y == "*":
-                    return "nonsense", ("nonsense", x, n)
+                    # Keep stop+deletion distinct from single-codon nonsense so mid-codon stop-indel
+                    # artifacts (and legacy pacybara +2bp shifted deletions) never contaminate X_n*.
+                    return "delins_stop", ("delins2", x, n, z, m_pos, "*")
                 if y == z:
                     return "deletion", ("del", x, n)
                 if y == x:

@@ -24,9 +24,9 @@ A single optional **`pipeline_notes`** column added to the lab's Illumina (and P
 
 **Example cells:**
 ```text
-pipeline=labelseq; library=RET_SB1; assay=abundance; condition=HSP90i; channel=Flag; rep=1
-pipeline=labelseq; library=RET_SB1; assay=abundance; condition=DMSO; channel=Halo; rep=2; reseq_of=261125
-pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=activity; condition=SerumStarve; channel=pEM1; rep=3; lut=PacBio/260815
+pipeline=labelseq; library=RET_SB1; assay=labelseq_abundance; condition=HSP90i; channel=Flag; rep=1
+pipeline=labelseq; library=RET_SB1; assay=labelseq_abundance; condition=DMSO; channel=Halo; rep=2; reseq_of=261125
+pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition=SerumStarve; channel=pEM1; rep=3; lut=PacBio/260815
 ```
 
 ---
@@ -44,7 +44,7 @@ pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=activity; condition=SerumSta
 
 **Example cell:**
 ```text
-pipeline=visseq; library=F8_MAVE1; assay=anti-A2; bin=Q1; rep=1; cell_count=300000
+pipeline=sortseq; library=F8_MAVE1; assay=anti-A2; bin=Q1; rep=1; cell_count=300000
 ```
 
 ---
@@ -61,7 +61,7 @@ pipeline=visseq; library=F8_MAVE1; assay=anti-A2; bin=Q1; rep=1; cell_count=3000
 
 **Example cell:**
 ```text
-pipeline=selection; library=RET_SB2; condition=DMSO; timepoint=TP4; rep=1
+pipeline=growth; library=RET_SB2; condition=DMSO; timepoint=TP4; rep=1
 ```
 
 ---

@@ -15,7 +15,7 @@ Fast, cross-platform, modular barcode counting and variant scoring pipeline for 
 | `labelseq_activity` | `ratio` | `replicate_t` | `freq(pEM1) / freq(E40)` normalized to WT = 1 | Barcode → Variant (`mean`/`median`) |
 | `labelseq_abundance` | `ratio` | `replicate_t` | `freq(Flag) / freq(HT)` normalized to WT = 1 | Barcode → Variant (`mean`/`median`) |
 | `labelseq_interaction` | `ratio` | `replicate_t` | `freq(Strep) / freq(Flag)` normalized to WT = 1 | Barcode → Variant (`mean`/`median`) |
-| `sortseq` | `weighted_bin` | `replicate_t` | Weighted bin freq across `Q1..Q4` (uniform `0.25..1.0` or custom), scaled WT=1 / nonsense=0 | Barcode → Variant (`mean`/`median`) |
+| `sortseq` | `weighted_bin` | `replicate_t` | Summed variant bin freqs across `Q1..Q4` (uniform `0.25..1.0` or custom), scaled WT=1 / nonsense=0 | Variant summed bin counts (VAMP-seq) |
 | `growth` | `enrich2` *(auto)* | `enrich2_rml` | **2 channels:** Enrich2 log-ratio + Poisson SE (`+0.5` pseudocount)<br/>**≥3 timepoints:** Enrich2 WLS regression slope + `SE_slope` | Variant summed counts (exact Rubin et al. 2017) |
 | `count_only` | `count_only` | — | Summed raw barcode counts & Option-B frequencies + full LUT coverage QC | Variant summed counts |
 | `barcode-qc` *(CLI)* | Map-free | — | PE Q-consensus + 1-bp directional collapse → real unique BCs, Chao1, Good-Turing | Map-free library QC |

@@ -31,7 +31,7 @@ Real NextSeq 2000 `2×16 bp`, `2×18 bp`, and `2×25 bp` barcode runs frequently
 | Scorer | Canonical Assay Preset(s) | Aggregation Level | Math Summary |
 | :--- | :--- | :--- | :--- |
 | `ratio` | `labelseq_activity`, `labelseq_abundance`, `labelseq_interaction` | **Barcode → Variant** | Computes per-barcode `freq(num) / freq(den)` (requiring both channels ≥ `min_count`), flags outlier barcodes, normalizes per rep to WT=1 (fallback `synonymous`), then aggregates barcodes → variant (`mean`/`median`). |
-| `weighted_bin` | `sortseq` | **Barcode → Variant** | Requires total count across all bins ≥ `min_count` (preserving 0s in extreme bins), depth-normalizes each bin, computes per-barcode $\sum w_b f_b / \sum f_b$ (default uniform `[0.25, 0.50, 0.75, 1.00]`), flags outliers, scales per rep to WT=1 & nonsense=0 (`wt_nonsense`), then aggregates barcodes → variant. |
+| `weighted_bin` | `sortseq` | **Variant summed bin counts** | Filters collisions, low-count (`sum_b c_b < min_count`, preserving 0s in extreme bins), and outlier barcodes; sums passing barcode counts per variant per bin; depth-normalizes each bin to variant bin frequencies $F_{v,b}$; computes variant-level $\sum w_b F_{v,b} / \sum F_{v,b}$ (default uniform `[0.25, 0.50, 0.75, 1.00]`); and scales per rep at the variant level to WT=1 & nonsense=0 (`wt_nonsense`, matching Matreyek et al. 2018). |
 | `enrich2` *(auto)* | `growth` | **Variant summed counts** | Auto-dispatches **2 channels → `enrich2_ratio`** (Rubin et al., 2017 log-ratio + `+0.5` pseudocount + exact Poisson SE) and **≥3 timepoints → `enrich2_wls`** (vectorized WLS slope on $x = t / \max(t)$ + exact `SE_slope`). Filters collisions & outlier barcodes, then sums passing counts per variant (exact Enrich2 behavior). |
 | `count_only` | `count_only` | **Variant summed counts** | Aggregates raw counts & Option-B frequencies per channel/replicate with full LUT/missense coverage QC HTML and no score transformation. |
 
@@ -39,6 +39,12 @@ Real NextSeq 2000 `2×16 bp`, `2×18 bp`, and `2×25 bp` barcode runs frequently
 - `replicate_t`: unweighted replicate mean, sample SD, SEM, and two-sided Student's *t* 95% CI.
 - `enrich2_rml`: Demidenko (2013) / Enrich2 restricted maximum-likelihood random-effects meta-analysis combining per-replicate `(score_r, se_r^2)` into inverse-variance weighted $\hat{\beta}_{\text{ML}}$, SE, and normal 95% CI.
 - `error.model: auto` *(default)* automatically selects `enrich2_rml` when per-replicate SEs are emitted (`enrich2*`) and `replicate_t` otherwise.
+
+### Collision Handling & Canonical Variant Identity
+- **Unresolved vs. softfilter-resolved collisions (`maps.py`, `pipeline.py`):**
+  - *Unresolved collisions* — a barcode mapping to >1 distinct variant in the same LUT, conflicting across runs, shared across pooled libraries, or colliding with `standards.csv` — are always dropped (`filters.drop_collisions: true`).
+  - *Softfilter provenance tags* — unique-barcode rows carrying `collision="collision"` in `subassembly_lite` or `pacybara` `*_softfilter.csv.gz` (already resolved at `> 66.6%` dominant-cluster purity) — are **kept by default** (`filters.drop_softfilter_collisions: false`). Users wanting strict zero-collision barcodes can either supply `clusters_transl_filtered.csv.gz` or set `filters.drop_softfilter_collisions: true` and re-run Stage 2 (`score`) without recounting FASTQs.
+- **Canonical protein identity (`identity.py`):** Mid-codon 3-nt deletions (`X_n_Y|Z_{n+1}-`) collapse to `X_n-` when `Y == Z`, `Z_{n+1}-` when `Y == X`, and `X_n_Z_{n+1}delinsY` (`3nt deletion`) otherwise — **except** when `Y == "*"`, which stays distinct as `X_n_Z_{n+1}delins*` (`mutation_type="delins_stop"`, `variant_category="other"`, `p.X_n_Z_{n+1}delinsTer`) so stop-indel artifacts (and legacy `pacybara` `+2` bp shifted deletions) never contaminate single-codon `nonsense` (`X_n*`) scores or `wt_nonsense` normalization.
 
 ### Calibration & Post-Scoring (`scoring/calibration.py`)
 - **Universal standard-curve calibration (`std_score_*`):** Works for **any** score-producing assay (`labelseq_*`, `sortseq`/VAMP-seq, `growth`) when `standards.csv` supplies assigned values. With `standard_curve_fit: auto`, fits through the origin (`y = m·x`) on strictly positive ratio scales and linear (`y = m·x + b`) on zero-anchored (`sortseq`) or log-space (`enrich2`) scales.

@@ -36,11 +36,17 @@ uv run seqtoscore-lite import-sheet 20261118_samplesheet.csv \
 
 ### B. Barcode-Variant Map(s) (`--map`)
 Accepts one or more maps (`--map libA=pathA.csv.gz --map libB=pathB.csv.gz`):
-- `subassembly_lite` `clusters_transl_softfilter.csv.gz` (14 columns, primary) or `clusters_transl_filtered.csv.gz` (9 columns)
-- Legacy `pacybara` `*_clusters_transl_softfilter.csv` (automatically respects `collision` flags)
+- `subassembly_lite` `clusters_transl_softfilter.csv.gz` (14 columns, primary) or `clusters_transl_filtered.csv.gz` (9 columns, strict)
+- Legacy `pacybara` `*_clusters_transl_softfilter.csv` *(note: legacy `pacybara` shifts multi-base deletions by `+(L-1)` bp; `subassembly_lite` is strongly preferred)*
 - Generic CSV/TSV with `barcode` and `variant` (or `aaChanges` / `hgvsp`) columns
 
-Barcodes appearing in more than one loaded library map (e.g., libraries cloned into the same pre-barcoded backbone) are automatically flagged as cross-library collisions and excluded when `drop_collisions: true`.
+**Collision handling:**
+- **True unresolved collisions** (a barcode mapping to >1 distinct variant in the same map, shared across pooled libraries, or colliding with `standards.csv`) are always dropped (`filters.drop_collisions: true`).
+- **Pre-resolved softfilter provenance tags** (`collision="collision"` on unique-barcode rows in `*_softfilter.csv.gz`, where `subassembly_lite`/`pacybara` already kept the `>66.6%` dominant cluster) are **kept by default** (`filters.drop_softfilter_collisions: false`). To drop them without re-running Stage 1 counting, set `filters.drop_softfilter_collisions: true` and re-run `seqtoscore-lite score` (or pass `clusters_transl_filtered.csv.gz`).
+
+**Canonical variant identity (`identity_mode: canonical_protein`):**
+- Single-codon substitutions, synonymous variants (`A201A`, kept distinct per position from `WT`), 3-nt deletions (including equivalent mid-codon `X_n_Y|Z_{n+1}-` calls), nonsense (`X_n*`), and frameshifts (`X_n_fs`) are normalized to canonical protein identities + `hgvs_p`.
+- Adjacent stop+deletion calls (`X_n*|Z_{n+1}-`) are kept distinct as `X_n_Z_{n+1}delins*` (`variant_category="other"`) rather than collapsed into single-codon `nonsense` (`X_n*`), preventing mid-codon stop-indel artifacts from contaminating nonsense scores or `sortseq` `wt_nonsense` normalization.
 
 ### C. Universal Standards Table (`--standards standards.csv`, optional)
 Works for **any** score-producing assay (`labelseq_*`, `sortseq`/VAMP-seq, `growth`):

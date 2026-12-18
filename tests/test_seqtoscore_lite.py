@@ -67,7 +67,8 @@ def _rand_bcs(n: int, length: int = 15, seed: int = 42, exclude: set[str] | None
         ("A350D|D351-", 0, "A350-", "p.Ala350del", "3nt deletion"),
         ("S25S|A26-", 0, "A26-", "p.Ala26del", "3nt deletion"),
         ("Y264S|P265-", 0, "Y264_P265delinsS", "p.Tyr264_Pro265delinsSer", "3nt deletion"),
-        ("Y37*|K38-", 0, "Y37*", "p.Tyr37Ter", "nonsense"),
+        ("Y37*|K38-", 0, "Y37_K38delins*", "p.Tyr37_Lys38delinsTer", "other"),
+        ("W979*|G980-", 0, "W979_G980delins*", "p.Trp979_Gly980delinsTer", "other"),
         ("A350-|D351-", 0, "A350_D351del", "p.Ala350_Asp351del", "other"),
         ("G253A|E275D", 0, "G253A|E275D", "p.[Gly253Ala;Glu275Asp]", "other"),
         ("K384fs", 0, "K384fs", "p.Lys384fs", "frameshift"),
@@ -551,6 +552,40 @@ def test_weighted_bin_vampseq_scorer():
     assert 0.35 < vdf.loc["A10V", "score_1"] < 0.75
     assert vdf.loc["A10V", "score_1"] == pytest.approx(vdf.loc["A10V", "score_2"], abs=1e-6)
     assert vdf.loc["Q20*", "quant_barcodes_rep_1"] == 3
+    assert res.metadata["aggregation"] == "variant_freq_sum"
+
+    # Depth-weighting check (variant-level frequency sum):
+    # Variant D30A has 1 deep Q1 barcode (10,000 reads in Q1) + 2 shallow Q4 barcodes (20 reads in Q4).
+    # Unweighted barcode mean/median would put D30A near 0.7-1.0, whereas variant-level frequency
+    # summing naturally weights by read depth and keeps D30A near 0.0 (LoF).
+    rows2 = list(rows)
+    for b_idx, dist in enumerate([[10000, 100, 0, 0], [0, 0, 0, 20], [0, 0, 0, 20]]):
+        rec = {
+            "barcode": f"BC_DEEP_{b_idx}",
+            "raw_variant": "D30A",
+            "source": "library",
+            "collision": False,
+            "variant": "D30A",
+            "hgvs_p": "p.Asp30Ala",
+            "mutation_type": "missense",
+            "variant_category": "missense",
+            "wt_aa": "D",
+            "mut_aa": "A",
+            "position": 30,
+        }
+        for rep in (1, 2):
+            for q_i, q in enumerate(("Q1", "Q2", "Q3", "Q4")):
+                rec[f"raw_{q}_{rep}"] = dist[q_i]
+        rows2.append(rec)
+    res2 = get_scorer("weighted_bin").score(
+        pd.DataFrame(rows2),
+        assay_cfg,
+        FilterConfig(min_count=10, outlier_enabled=False),
+        [1, 2],
+    )
+    vdf2 = res2.variant_df.set_index("variant")
+    assert vdf2.loc["D30A", "score_1"] < 0.15
+    assert vdf2.loc["D30A", "quant_barcodes_rep_1"] == 3
 
 
 def test_enrich2_ratio_and_rml_meta_analysis():
@@ -973,6 +1008,106 @@ def test_canonical_assay_presets_and_legacy_aliases():
     assert cfg.get_assay_config("abundance").denominator == "HT"
     assert cfg.get_assay_config("vampseq").scorer == "weighted_bin"
     assert cfg.get_assay_config("growth_wls").scorer == "enrich2"
+
+
+def test_softfilter_vs_unresolved_collisions_and_stage2_toggle(tmp_path: Path):
+    """Verify softfilter-resolved `collision='collision'` unique barcodes are kept by default,
+    can be dropped via `drop_softfilter_collisions=True` in Stage 2 without recounting,
+    and true duplicate barcodes (>1 variant in the map) are ALWAYS dropped."""
+    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore_lite.maps import load_registry
+    from seqtoscore_lite.pipeline import run_pipeline, run_scoring
+
+    # subassembly-lite softfilter-style LUT:
+    # - BC_WT1: clean WT
+    # - BC_SF1: unique barcode carrying softfilter provenance tag `collision="collision"` (dominant cluster)
+    # - BC_DUP: TRUE unresolved duplicate barcode mapping to two distinct variants in the same map
+    map_csv = tmp_path / "lib_clusters_transl_softfilter.csv"
+    map_csv.write_text(
+        "virtualBarcode,upBarcode,size,collision,aaChanges\n"
+        "ACGTACGTACGTACGT,ACGTACGTACGTACGT,20,,WT\n"
+        "GGGGCCCCAAAATTTT,GGGGCCCCAAAATTTT,25,collision,A10V\n"
+        "TTTTAAAACCCCGGGG,TTTTAAAACCCCGGGG,15,,A10V\n"
+        "CGTACGTACGTACGTA,CGTACGTACGTACGTA,12,collision,M20K\n"
+        "CGTACGTACGTACGTA,CGTACGTACGTACGTA,10,collision,M20R\n",
+        encoding="utf-8",
+    )
+
+    def write_fq(name: str, cnts: dict[str, int]) -> Path:
+        recs, idx = [], 0
+        for bc, n in cnts.items():
+            for _ in range(n):
+                idx += 1
+                recs.append((f"r{idx}", bc, "I" * 16))
+        p = tmp_path / f"{name}.fastq.gz"
+        _write_fq_gz(p, recs)
+        return p
+
+    p_e40 = write_fq(
+        "e40",
+        {
+            "ACGTACGTACGTACGT": 100,
+            "GGGGCCCCAAAATTTT": 100,  # softfilter-tagged A10V (kept by default)
+            "TTTTAAAACCCCGGGG": 100,  # clean A10V
+            "CGTACGTACGTACGTA": 100,  # true duplicate M20K/M20R (always dropped)
+        },
+    )
+    p_pem1 = write_fq(
+        "pem1",
+        {
+            "ACGTACGTACGTACGT": 100,
+            "GGGGCCCCAAAATTTT": 200,
+            "TTTTAAAACCCCGGGG": 200,
+            "CGTACGTACGTACGTA": 200,
+        },
+    )
+
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(
+        "library,assay,condition,replicate,channel,run_id,r1\n"
+        f"lib1,labelseq_activity,No_treatment,1,E40,r1,{p_e40.name}\n"
+        f"lib1,labelseq_activity,No_treatment,1,pEM1,r1,{p_pem1.name}\n",
+        encoding="utf-8",
+    )
+    samples = load_manifest(manifest, data_dir=tmp_path)
+    reg = load_registry([("lib1", map_csv)])
+
+    # Check map loader separation
+    ldf = reg.library_maps["lib1"].set_index("barcode")
+    assert bool(ldf.loc["GGGGCCCCAAAATTTT", "softfilter_collision"]) is True
+    assert bool(ldf.loc["GGGGCCCCAAAATTTT", "collision"]) is False
+    assert (ldf.loc["CGTACGTACGTACGTA", "collision"]).all()
+
+    ws = tmp_path / "ws_coll"
+    cfg_keep = PipelineConfig(
+        extract=ExtractConfig(mode="single_end", orientation="fwd", barcode_len=16),
+        filters=FilterConfig(min_count=10, min_mean_barcodes=1.0, outlier_enabled=False),
+    )
+    run_pipeline(samples, reg, [("lib1", map_csv)], None, cfg_keep, ws, cpus=1, skip_qc=True)
+
+    cell = ws / "scores/lib1__labelseq_activity__No_treatment"
+    vdf_keep = pd.read_csv(cell / "variant_scores.tsv", sep="\t").set_index("variant")
+    # Default keeps softfilter-tagged BC -> A10V has BOTH barcodes (2)
+    assert vdf_keep.loc["A10V", "quant_barcodes_rep_1"] == 2
+    assert vdf_keep.loc["A10V", "score_1"] == pytest.approx(2.0, abs=1e-6)
+    # True unresolved duplicate M20K/M20R was dropped!
+    assert "M20K" not in vdf_keep.index
+    assert "M20R" not in vdf_keep.index
+
+    # Re-run Stage 2 ONLY (from cached counts) with drop_softfilter_collisions=True -> A10V drops to 1 BC
+    cfg_drop = PipelineConfig(
+        extract=ExtractConfig(mode="single_end", orientation="fwd", barcode_len=16),
+        filters=FilterConfig(
+            min_count=10,
+            min_mean_barcodes=1.0,
+            outlier_enabled=False,
+            drop_softfilter_collisions=True,
+        ),
+    )
+    run_scoring(samples, reg, cfg_drop, ws, skip_qc=True)
+    vdf_drop = pd.read_csv(cell / "variant_scores.tsv", sep="\t").set_index("variant")
+    assert vdf_drop.loc["A10V", "quant_barcodes_rep_1"] == 1
+
 
 
 
