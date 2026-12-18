@@ -260,10 +260,51 @@ class CalibrationConfig:
     ev_min_barcodes: int = 10
 
 
+VALID_EXPERIMENT_STATUSES = ("active", "canonical", "superseded", "test")
+
+
+@dataclass
+class ExperimentConfig:
+    """Human-readable experiment metadata recorded in provenance.json and the central catalog."""
+
+    id: str = ""  # defaults to workspace directory name (e.g. 20261118_sbg_RET_SB1_abundance_HSP90i)
+    owner: str = ""  # username or initials of person who ran the pipeline (defaults to current user)
+    description: str = ""
+    status: str = "active"  # active | canonical | superseded | test
+    tags: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.status = (self.status or "active").strip().lower()
+        if self.status not in VALID_EXPERIMENT_STATUSES:
+            raise ValueError(
+                f"Invalid experiment.status {self.status!r}; expected one of {VALID_EXPERIMENT_STATUSES}"
+            )
+
+
+def suggest_experiment_dir_name(
+    date: str,
+    owner: str,
+    library: str,
+    assay_short: str,
+    scope: str = "",
+) -> str:
+    """Build standardized directory name: <YYYYMMDD>_<owner>_<library>_<assay_short>[_<scope>]."""
+    parts = [
+        sanitize_key(date),
+        sanitize_key(owner),
+        sanitize_key(library),
+        sanitize_key(assay_short),
+    ]
+    if scope.strip():
+        parts.append(sanitize_key(scope))
+    return "_".join(p for p in parts if p)
+
+
 @dataclass
 class PipelineConfig:
     """Top-level configuration for a seqtoscore-lite run."""
 
+    experiment: ExperimentConfig = field(default_factory=ExperimentConfig)
     identity_mode: str = "canonical_protein"  # "canonical_protein" | "raw"
     extract: ExtractConfig = field(default_factory=ExtractConfig)
     filters: FilterConfig = field(default_factory=FilterConfig)
@@ -275,6 +316,7 @@ class PipelineConfig:
     protein_lengths: dict[str, int] = field(default_factory=dict)
     maps: dict[str, str] = field(default_factory=dict)
     standards: str | None = None
+    data_dir: str | None = None  # optional base directory for resolving relative manifest FASTQ paths
 
     def __post_init__(self) -> None:
         # Ensure canonical assays are always populated unless explicitly overridden
@@ -330,6 +372,7 @@ def load_config(path: Path | None) -> PipelineConfig:
         assays[k] = AssayConfig(**v)
 
     return PipelineConfig(
+        experiment=ExperimentConfig(**(raw.get("experiment") or {})),
         identity_mode=str(raw.get("identity_mode", "canonical_protein")),
         extract=ExtractConfig(**(raw.get("extract") or {})),
         filters=FilterConfig(**(raw.get("filters") or {})),
@@ -345,6 +388,7 @@ def load_config(path: Path | None) -> PipelineConfig:
         },
         maps={str(k): str(v) for k, v in (raw.get("maps") or {}).items()},
         standards=raw.get("standards"),
+        data_dir=raw.get("data_dir"),
     )
 
 

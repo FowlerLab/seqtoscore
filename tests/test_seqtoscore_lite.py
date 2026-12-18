@@ -1262,6 +1262,137 @@ def test_partial_replicate_dropout_and_min_reps_filter(tmp_path: Path):
     assert np.isnan(vdf1.loc["D20A", "score_ci_low"])
 
 
+def test_provenance_verify_and_multiuser_catalog(tmp_path: Path):
+    """Verify ExperimentConfig naming, automatic provenance.json, raw_data verify,
+    and NFS-safe multi-user experiments.tsv + searchable experiments.html catalog."""
+    from seqtoscore_lite.barcode_qc import run_barcode_qc_batch
+    from seqtoscore_lite.config import (
+        ExperimentConfig,
+        ExtractConfig,
+        FilterConfig,
+        PipelineConfig,
+        load_manifest,
+        suggest_experiment_dir_name,
+    )
+    from seqtoscore_lite.maps import load_registry
+    from seqtoscore_lite.pipeline import run_pipeline
+    from seqtoscore_lite.provenance import build_catalog, verify_workspace
+
+    assert (
+        suggest_experiment_dir_name("20261118", "sbg", "RET_SB1", "abundance", "HSP90i")
+        == "20261118_sbg_RET_SB1_abundance_HSP90i"
+    )
+
+    raw_ill = tmp_path / "raw_data/Illumina/261118"
+    raw_pb = tmp_path / "raw_data/PacBio/260910"
+    raw_ill.mkdir(parents=True)
+    raw_pb.mkdir(parents=True)
+    outputs_root = tmp_path / "pipeline_outputs"
+
+    bcs = _rand_bcs(6, length=16, seed=303)
+    map_csv = raw_pb / "RET_SB1_clusters_transl_softfilter.csv"
+    map_csv.write_text(
+        "barcode,aaChanges,size\n"
+        + "\n".join(f"{b},{'WT' if i < 3 else 'A10V'},10" for i, b in enumerate(bcs))
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def write_fq(p: Path, cnts: dict[str, int]) -> Path:
+        recs, idx = [], 0
+        for bc, n in cnts.items():
+            for _ in range(n):
+                idx += 1
+                recs.append((f"r{idx}", bc, "I" * 16))
+        _write_fq_gz(p, recs)
+        return p
+
+    f_fl1 = write_fq(raw_ill / "RET_Flag_1_R1.fastq.gz", {b: (100 if i < 3 else 150) for i, b in enumerate(bcs)})
+    f_ht1 = write_fq(raw_ill / "RET_Halo_1_R1.fastq.gz", {b: 100 for b in bcs})
+    f_fl2 = write_fq(raw_ill / "RET_Flag_2_R1.fastq.gz", {b: (100 if i < 3 else 160) for i, b in enumerate(bcs)})
+    f_ht2 = write_fq(raw_ill / "RET_Halo_2_R1.fastq.gz", {b: 100 for b in bcs})
+
+    ws1 = outputs_root / "LABELSEQ/20261118_sbg_RET_SB1_abundance_HSP90i"
+    ws1.mkdir(parents=True)
+    manifest = ws1 / "manifest.csv"
+    manifest.write_text(
+        "library,assay,condition,replicate,channel,run_id,r1\n"
+        f"RET_SB1,labelseq_abundance,HSP90i,1,Flag,261118,{f_fl1}\n"
+        f"RET_SB1,labelseq_abundance,HSP90i,1,Halo,261118,{f_ht1}\n"
+        f"RET_SB1,labelseq_abundance,HSP90i,2,Flag,261118,{f_fl2}\n"
+        f"RET_SB1,labelseq_abundance,HSP90i,2,Halo,261118,{f_ht2}\n",
+        encoding="utf-8",
+    )
+    reg = load_registry([("RET_SB1", map_csv)])
+    cfg = PipelineConfig(
+        experiment=ExperimentConfig(
+            id="20261118_sbg_RET_SB1_abundance_HSP90i",
+            owner="sbg",
+            description="RET SB1 abundance HSP90i canonical run",
+            status="canonical",
+            tags=["RET", "HSP90i"],
+        ),
+        extract=ExtractConfig(mode="single_end", orientation="fwd", barcode_len=16),
+        filters=FilterConfig(min_count=10, min_mean_barcodes=2.0, min_reps=2, outlier_enabled=False),
+    )
+    run_pipeline(
+        load_manifest(manifest),
+        reg,
+        [("RET_SB1", map_csv)],
+        None,
+        cfg,
+        ws1,
+        cpus=1,
+        manifest_path=manifest,
+        skip_qc=True,
+    )
+
+    # Also run a second experiment by a different user (LibraryBuild barcode-qc)
+    ws2 = outputs_root / "LibraryBuild/20261118_dfowler_barcode_qc_ETV6"
+    run_barcode_qc_batch(
+        [("ETV6_Act", f_ht1, None)],
+        ws2,
+        barcode_len=16,
+        skip_plots=True,
+        owner="dfowler",
+        description="ETV6 plasmid barcode diversity QC",
+    )
+
+    # 1. Provenance JSON written and traceable
+    prov1 = json.loads((ws1 / "provenance.json").read_text())
+    assert prov1["experiment"]["owner"] == "sbg"
+    assert prov1["experiment"]["status"] == "canonical"
+    assert prov1["experiment"]["date"] == "20261118"
+    assert prov1["inputs"]["illumina_runs"] == ["261118"]
+    assert prov1["inputs"]["maps"]["RET_SB1"]["pacbio_run"] == "260910"
+
+    # 2. verify_workspace passes cleanly against raw_data root
+    v_ok = verify_workspace(ws1, raw_data_roots=[tmp_path / "raw_data"])
+    assert v_ok["ok"] is True
+    assert v_ok["errors"] == []
+    assert v_ok["warnings"] == []
+
+    # 3. build_catalog combines both users' experiments into experiments.tsv + experiments.html
+    cat = build_catalog(outputs_root)
+    assert cat["n_experiments"] == 2
+    assert cat["n_cells"] == 2
+    cat_df = pd.read_csv(outputs_root / "experiments.tsv", sep="\t")
+    assert set(cat_df["owner"]) == {"sbg", "dfowler"}
+    assert set(cat_df["assay_class"]) == {"LABELSEQ", "LibraryBuild"}
+    assert set(cat_df["status"]) == {"canonical", "active"}
+    html_txt = (outputs_root / "experiments.html").read_text()
+    assert "20261118_sbg_RET_SB1_abundance_HSP90i" in html_txt
+    assert "20261118_dfowler_barcode_qc_ETV6" in html_txt
+    assert "badge-canonical" in html_txt
+
+    # 4. Mutating/deleting a raw_data input is caught by verify_workspace
+    f_ht2.unlink()
+    v_bad = verify_workspace(ws1, raw_data_roots=[tmp_path / "raw_data"])
+    assert v_bad["ok"] is False
+    assert any("missing file on disk" in e for e in v_bad["errors"])
+
+
+
 
 
 

@@ -68,6 +68,7 @@ CGATCGATCGATCGA,empty_vector_std,negative_control,,,
 ## 2. Output Files
 
 Inside `<workspace>/`:
+- `provenance.json` — complete machine-readable traceability record linking the experiment (`id`, `owner`, `status`, `description`, `seqtoscore-lite` version/commit) back to every resolved `raw_data/` FASTQ, PacBio BC LUT, and `standards.csv` (with file sizes, mtimes, and digests) plus scored cell summaries.
 - `counts/<sample_id>.counts.tsv.gz` + `<sample_id>.qc.json` — immutable Stage 1 barcode count cache.
 - `scores/<library>__<assay>__<condition>/`:
   - `variant_scores.tsv` — main variant effect table:
@@ -81,3 +82,31 @@ Inside `<workspace>/`:
   - `barcode_scores.tsv.gz` — full barcode-level audit trail (raw counts, filtered counts, collision/low-count/outlier flags, per-barcode scores, `variant_in_score_table`, `variant_exclusion_reason`).
   - `excluded_variants.tsv` — auditable table of variants excluded by `min_mean_barcodes`, `min_reps` (`score_n_reps<2` by default in multi-replicate runs; auto-clamped to `1` for 1-rep cells), C-terminal tag truncation, construct-junction bounds, or `unknown_genotype`.
   - `qc/summary.json` & `qc/qc_report.html` — machine-readable QC metrics (`score_scale`, `normalization`, `dropped_incomplete_replicates`, `min_reps`, correlations, LUT & theoretical recovery) and self-contained HTML report with embedded plots and copied BC LUT QC report.
+
+---
+
+## 3. Provenance Verification & Central Experiment Catalog
+
+Optional metadata header in `config.yaml`:
+```yaml
+experiment:
+  id: 20261118_sbg_RET_SB1_abundance_HSP90i
+  owner: sbg
+  description: "RET SB1 abundance +/- HSP90i"
+  status: active   # active | canonical | superseded | test
+  tags: [RET, HSP90i, abundance]
+data_dir: /net/fowler/vol1/shared/raw_data/illumina/261118
+```
+
+Verify traceability back to `raw_data/` and rebuild the central multi-user catalog (`experiments.tsv` + searchable `experiments.html`):
+```bash
+# Audit every raw_data input & scored output in an experiment
+uv run seqtoscore-lite verify /shared/pipeline_outputs/LABELSEQ/20261118_sbg_RET_SB1_abundance_HSP90i \
+  --raw-data-root /shared/raw_data --raw-data-root /shared/reference_data
+
+# Rebuild central catalog across all users' experiments (NFS-safe atomic swap)
+uv run seqtoscore-lite catalog /shared/pipeline_outputs
+
+# Or auto-refresh the catalog on every run/score via --catalog-root or env var:
+export SEQTOSCORE_OUTPUTS_ROOT=/shared/pipeline_outputs
+```

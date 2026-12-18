@@ -16,6 +16,7 @@ from seqtoscore_lite.config import PipelineConfig, SampleEntry, sanitize_key
 from seqtoscore_lite.count import count_all_samples, count_paths
 from seqtoscore_lite.identity import canonicalize_variant
 from seqtoscore_lite.maps import BarcodeRegistry
+from seqtoscore_lite.provenance import build_catalog, write_provenance
 from seqtoscore_lite.qc import generate_cell_qc
 from seqtoscore_lite.scoring.calibration import (
     apply_gain_correction,
@@ -561,8 +562,12 @@ def run_scoring(
     workspace: Path,
     *,
     map_paths_by_lib: dict[str, Path] | None = None,
+    standards_path: Path | None = None,
+    manifest_path: Path | None = None,
+    config_path: Path | None = None,
     cache_dir: Path | None = None,
     library_build_qc: Path | None = None,
+    catalog_root: Path | None = None,
     skip_qc: bool = False,
     log_fn=print,
 ) -> list[dict[str, Any]]:
@@ -588,6 +593,27 @@ def run_scoring(
                 log_fn=log_fn,
             )
         )
+    prov_path = write_provenance(
+        workspace,
+        samples=samples,
+        registry=registry,
+        map_paths_by_lib=map_paths_by_lib or {},
+        standards_path=standards_path,
+        cfg=cfg,
+        cell_summaries=summaries,
+        manifest_path=manifest_path,
+        config_path=config_path,
+    )
+    log_fn(f"  [provenance] wrote {prov_path}")
+    if catalog_root is not None:
+        try:
+            cat = build_catalog(catalog_root)
+            log_fn(
+                f"  [catalog] updated {cat['tsv_path']} "
+                f"({cat['n_experiments']} experiment(s), {cat['n_cells']} cell(s))"
+            )
+        except PermissionError as exc:
+            log_fn(f"  [WARNING] could not update catalog at {catalog_root}: {exc}")
     return summaries
 
 
@@ -602,6 +628,9 @@ def run_pipeline(
     cpus: int = 1,
     cache_dir: Path | None = None,
     library_build_qc: Path | None = None,
+    manifest_path: Path | None = None,
+    config_path: Path | None = None,
+    catalog_root: Path | None = None,
     force_count: bool = False,
     max_reads: int | None = None,
     skip_qc: bool = False,
@@ -633,8 +662,12 @@ def run_pipeline(
         cfg,
         workspace,
         map_paths_by_lib=map_paths_by_lib,
+        standards_path=standards_path,
+        manifest_path=manifest_path,
+        config_path=config_path,
         cache_dir=eff_cache,
         library_build_qc=library_build_qc,
+        catalog_root=catalog_root,
         skip_qc=skip_qc,
         log_fn=log_fn,
     )

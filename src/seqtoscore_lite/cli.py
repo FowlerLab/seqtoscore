@@ -20,6 +20,7 @@ from seqtoscore_lite.count import count_all_samples
 from seqtoscore_lite.maps import load_registry, parse_map_arg
 from seqtoscore_lite.pipeline import run_pipeline, run_scoring
 from seqtoscore_lite.probe import build_probed_config, probe_fastq
+from seqtoscore_lite.provenance import build_catalog, verify_workspace
 from seqtoscore_lite.sge import import_pooling_sheet, write_sge_scripts
 
 
@@ -106,7 +107,8 @@ def cmd_count(
     cfg = load_config(config_path)
     specs, std_path = _resolve_maps_and_standards(map_args, standards, cfg)
     registry = load_registry(specs, standards_path=std_path)
-    samples = load_manifest(manifest, data_dir=data_dir)
+    eff_data_dir = data_dir if data_dir is not None else (Path(cfg.data_dir) if cfg.data_dir else None)
+    samples = load_manifest(manifest, data_dir=eff_data_dir)
 
     if sample_index is not None:
         unique_samples = list({s.sample_id: s for s in samples}.values())
@@ -143,6 +145,7 @@ def cmd_count(
 @click.option("--workspace", type=click.Path(path_type=Path), required=True, help="Workspace directory containing counts/.")
 @click.option("--cache-dir", type=click.Path(path_type=Path), default=None, help="Optional alternate Stage 1 count cache directory.")
 @click.option("--library-build-qc", type=click.Path(exists=True, path_type=Path), default=None, help="Optional future library-build QC report/folder to copy into qc/.")
+@click.option("--catalog-root", type=click.Path(path_type=Path), envvar="SEQTOSCORE_OUTPUTS_ROOT", default=None, help="Optional pipeline_outputs root whose experiments.tsv/.html catalog is refreshed on completion.")
 @click.option("--skip-qc", is_flag=True, help="Skip generating QC plots/HTML (still writes summary.json).")
 def cmd_score(
     manifest: Path,
@@ -153,13 +156,15 @@ def cmd_score(
     workspace: Path,
     cache_dir: Path | None,
     library_build_qc: Path | None,
+    catalog_root: Path | None,
     skip_qc: bool,
 ) -> None:
     """Stage 2: Score all (library, assay, condition) cells from cached barcode counts."""
     cfg = load_config(config_path)
     specs, std_path = _resolve_maps_and_standards(map_args, standards, cfg)
     registry = load_registry(specs, standards_path=std_path)
-    samples = load_manifest(manifest, data_dir=data_dir)
+    eff_data_dir = data_dir if data_dir is not None else (Path(cfg.data_dir) if cfg.data_dir else None)
+    samples = load_manifest(manifest, data_dir=eff_data_dir)
     map_paths_by_lib = {lib: p for lib, (_, p) in zip(registry.library_names, specs)}
     run_scoring(
         samples,
@@ -167,8 +172,12 @@ def cmd_score(
         cfg,
         workspace,
         map_paths_by_lib=map_paths_by_lib,
+        standards_path=std_path,
+        manifest_path=manifest,
+        config_path=config_path,
         cache_dir=cache_dir,
         library_build_qc=library_build_qc,
+        catalog_root=catalog_root,
         skip_qc=skip_qc,
         log_fn=click.echo,
     )
@@ -184,6 +193,7 @@ def cmd_score(
 @click.option("--cpus", type=int, default=1, show_default=True, help="Parallel worker processes for counting.")
 @click.option("--cache-dir", type=click.Path(path_type=Path), default=None, help="Optional alternate Stage 1 count cache directory.")
 @click.option("--library-build-qc", type=click.Path(exists=True, path_type=Path), default=None, help="Optional future library-build QC report/folder to copy into qc/.")
+@click.option("--catalog-root", type=click.Path(path_type=Path), envvar="SEQTOSCORE_OUTPUTS_ROOT", default=None, help="Optional pipeline_outputs root whose experiments.tsv/.html catalog is refreshed on completion.")
 @click.option("--force-count", is_flag=True, help="Ignore cached counts and re-count all FASTQs.")
 @click.option("--max-reads", type=int, default=None, help="Limit reads per FASTQ (smoke testing).")
 @click.option("--skip-qc", is_flag=True, help="Skip generating QC plots/HTML.")
@@ -197,6 +207,7 @@ def cmd_run(
     cpus: int,
     cache_dir: Path | None,
     library_build_qc: Path | None,
+    catalog_root: Path | None,
     force_count: bool,
     max_reads: int | None,
     skip_qc: bool,
@@ -205,7 +216,8 @@ def cmd_run(
     cfg = load_config(config_path)
     specs, std_path = _resolve_maps_and_standards(map_args, standards, cfg)
     registry = load_registry(specs, standards_path=std_path)
-    samples = load_manifest(manifest, data_dir=data_dir)
+    eff_data_dir = data_dir if data_dir is not None else (Path(cfg.data_dir) if cfg.data_dir else None)
+    samples = load_manifest(manifest, data_dir=eff_data_dir)
     run_pipeline(
         samples,
         registry,
@@ -216,6 +228,9 @@ def cmd_run(
         cpus=cpus,
         cache_dir=cache_dir,
         library_build_qc=library_build_qc,
+        manifest_path=manifest,
+        config_path=config_path,
+        catalog_root=catalog_root,
         force_count=force_count,
         max_reads=max_reads,
         skip_qc=skip_qc,
@@ -290,7 +305,9 @@ def cmd_sge_script(
     cli_bin: str | None,
 ) -> None:
     """Generate SGE array-job (count) + hold_jid (score) submission scripts."""
-    samples = load_manifest(manifest, data_dir=data_dir)
+    cfg = load_config(config_path)
+    eff_data_dir = data_dir if data_dir is not None else (Path(cfg.data_dir) if cfg.data_dir else None)
+    samples = load_manifest(manifest, data_dir=eff_data_dir)
     n_unique = len({s.sample_id for s in samples})
     paths = write_sge_scripts(
         manifest_path=manifest,
@@ -299,7 +316,7 @@ def cmd_sge_script(
         map_args=list(map_args),
         standards_path=standards,
         config_path=config_path,
-        data_dir=data_dir,
+        data_dir=eff_data_dir,
         n_samples=n_unique,
         mem_count=mem_count,
         mem_score=mem_score,
@@ -322,6 +339,9 @@ def cmd_sge_script(
 @click.option("--parent-ratio", type=float, default=2.0, show_default=True, help="Minimum parent/child count ratio for 1-bp directional error collapse.")
 @click.option("--cpus", type=int, default=1, show_default=True, help="Parallel worker processes across samples.")
 @click.option("--max-reads", type=int, default=None, help="Limit reads per FASTQ (smoke testing).")
+@click.option("--owner", type=str, default="", help="Username/initials of person running barcode-qc.")
+@click.option("--description", type=str, default="", help="Short experiment description for provenance.json.")
+@click.option("--catalog-root", type=click.Path(path_type=Path), envvar="SEQTOSCORE_OUTPUTS_ROOT", default=None, help="Optional pipeline_outputs root whose catalog is refreshed.")
 @click.option("--skip-plots", is_flag=True, help="Skip HTML report plots.")
 def cmd_barcode_qc(
     manifest_path: Path | None,
@@ -332,6 +352,9 @@ def cmd_barcode_qc(
     parent_ratio: float,
     cpus: int,
     max_reads: int | None,
+    owner: str,
+    description: str,
+    catalog_root: Path | None,
     skip_plots: bool,
 ) -> None:
     """Map-free library barcode diversity QC (PE Q-consensus + 1-bp error-cloud collapse)."""
@@ -376,8 +399,63 @@ def cmd_barcode_qc(
         cpus=cpus,
         max_reads=max_reads,
         skip_plots=skip_plots,
+        manifest_path=manifest_path,
+        owner=owner,
+        description=description,
+        catalog_root=catalog_root,
         log_fn=click.echo,
     )
+
+
+@main.command("verify")
+@click.argument("workspace", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--raw-data-root",
+    "raw_data_roots",
+    multiple=True,
+    type=click.Path(path_type=Path),
+    help="Optional expected raw_data / reference_data root(s); warns if inputs live outside.",
+)
+@click.option("--strict", is_flag=True, help="Exit non-zero on warnings as well as errors.")
+def cmd_verify(
+    workspace: Path,
+    raw_data_roots: tuple[Path, ...],
+    strict: bool,
+) -> None:
+    """Verify that all raw_data inputs and scored outputs in provenance.json exist and match."""
+    res = verify_workspace(workspace, raw_data_roots=list(raw_data_roots) or None)
+    status = "OK" if res["ok"] else "FAILED"
+    click.echo(
+        f"[{status}] {res.get('experiment_id', workspace.name)}: "
+        f"{res['n_inputs_checked']} input(s), {res['n_outputs_checked']} output(s) checked, "
+        f"{len(res['errors'])} error(s), {len(res['warnings'])} warning(s)"
+    )
+    for w in res["warnings"]:
+        click.echo(f"  WARN:  {w}")
+    for e in res["errors"]:
+        click.echo(f"  ERROR: {e}")
+    if not res["ok"] or (strict and res["warnings"]):
+        raise SystemExit(1)
+
+
+@main.command("catalog")
+@click.argument("outputs_root", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--output-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Optional alternate directory to write experiments.tsv and experiments.html.",
+)
+def cmd_catalog(outputs_root: Path, output_dir: Path | None) -> None:
+    """Rebuild multi-user NFS-safe experiments.tsv + searchable experiments.html from provenance.json files."""
+    res = build_catalog(outputs_root, output_dir=output_dir)
+    click.echo(
+        f"Cataloged {res['n_experiments']} experiment(s) ({res['n_cells']} cell(s)):"
+    )
+    click.echo(f"  TSV:  {res['tsv_path']}")
+    click.echo(f"  HTML: {res['html_path']}")
+    for s in res["skipped"]:
+        click.echo(f"  SKIP: {s}")
 
 
 if __name__ == "__main__":

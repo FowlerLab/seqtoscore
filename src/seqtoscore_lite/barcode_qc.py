@@ -373,6 +373,11 @@ def run_barcode_qc_batch(
     cpus: int = 1,
     max_reads: int | None = None,
     skip_plots: bool = False,
+    manifest_path: Path | None = None,
+    owner: str = "",
+    description: str = "",
+    status: str = "active",
+    catalog_root: Path | None = None,
     log_fn=print,
 ) -> list[dict[str, Any]]:
     """Run map-free barcode QC across one or more samples and build summary + HTML report."""
@@ -429,6 +434,26 @@ def run_barcode_qc_batch(
 
     if not skip_plots and summaries:
         _write_barcode_qc_html(summaries, output_dir / "barcode_qc_report.html")
+
+    from seqtoscore_lite.provenance import build_catalog, write_barcode_qc_provenance
+
+    write_barcode_qc_provenance(
+        output_dir,
+        sample_records=[
+            {"sample_name": name, "r1": str(r1), "r2": str(r2) if r2 is not None else None}
+            for name, r1, r2 in sample_specs
+        ],
+        summary_rows=summaries,
+        manifest_path=manifest_path,
+        owner=owner,
+        description=description,
+        status=status,
+    )
+    if catalog_root is not None:
+        try:
+            build_catalog(catalog_root)
+        except PermissionError as exc:
+            log_fn(f"  [WARNING] could not update catalog at {catalog_root}: {exc}")
 
     return summaries
 

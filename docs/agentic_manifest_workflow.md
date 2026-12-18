@@ -12,18 +12,26 @@ Because wet-lab sample naming inevitably varies across people and runs, `seqtosc
 │   └── Imaging/<run_id>/
 ├── reference_data/
 │   └── labelseq/                              # Versioned reference files (e.g. standards_v1.csv)
-└── pipeline_outputs/
-    ├── LABELSEQ/<experiment_id>/              # One self-contained folder per experiment
+└── pipeline_outputs/                          # Group-writable (`chmod g+ws`) for multi-user catalog
+    ├── experiments.tsv                        # Auto-rebuilt central catalog (1 row per scored cell)
+    ├── experiments.html                       # Searchable/filterable HTML dashboard across all experiments
+    ├── LABELSEQ/<YYYYMMDD>_<owner>_<lib>_<assay>_<scope>/
     │   ├── manifest.csv                       #   Generated & approved via agentic workflow
-    │   ├── config.yaml                        #   Probed extraction + scoring/calibration params
+    │   ├── config.yaml                        #   Probed extraction, experiment metadata & scoring params
+    │   ├── provenance.json                    #   Auto-emitted traceability record (raw_data paths, digests, versions)
     │   ├── counts/                            #   Stage 1 atomic per-FASTQ barcode count cache
     │   ├── scores/<library>__<assay>__<cond>/ #   variant_scores.tsv, barcode_scores.tsv.gz, excluded_variants.tsv
     │   │   └── qc/                            #   qc_report.html, summary.json, bc_lut_qc/
     │   └── sge_jobs/                          #   Generated SGE array + hold_jid scripts & logs
-    ├── SORTSEQ/<experiment_id>/               # 4-bin FACS sort-seq (VAMP-seq / MultiSTEP)
-    ├── GROWTH/<experiment_id>/                # Enrich2 growth / selection / toxicity
-    └── LibraryBuild/<library_id>/             # Map-free barcode-qc reports & plasmid QC
+    ├── SORTSEQ/<YYYYMMDD>_<owner>_<lib>_<assay>_<scope>/
+    ├── GROWTH/<YYYYMMDD>_<owner>_<lib>_<assay>_<scope>/
+    └── LibraryBuild/<YYYYMMDD>_<owner>_barcode_qc_<scope>/
 ```
+
+### Experiment Directory Naming & Status Convention
+- **Directory name:** `<YYYYMMDD>_<owner>_<library>_<assay_short>_<scope>` (e.g., `20261118_sbg_RET_SB1_abundance_HSP90i`, `20261118_dfowler_F8_MAVE1_sortseq_antiA2`).
+- **Status (`experiment.status` in `config.yaml`):** defaults to `active`; promote publication-ready analyses to `canonical`, mark replaced runs `superseded`, and tag scratch runs `test`.
+- **Multi-user safety:** Each user writes `provenance.json` only inside their own experiment folder. `seqtoscore-lite catalog pipeline_outputs/` reads all `provenance.json` files read-only and swaps `experiments.tsv` and `experiments.html` atomically via `.tmp.<user>.<pid>` (`0o664`) → `os.replace()`.
 
 ---
 
@@ -48,7 +56,7 @@ Do **not** copy-paste rows from Google Sheets into chat; just give the agent the
 
 When asked to create or update an experiment manifest, the agent follows these 7 steps:
 
-1. **Read inputs (read-only):** Inspect the sample sheet CSV(s) and demuxed FASTQ listings in each named `raw_data/Illumina/<run>/`, locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `raw_data/PacBio/<run>/`, and check available versioned files in `reference_data/labelseq/`.
+1. **Check the catalog & read inputs (read-only):** First inspect `pipeline_outputs/experiments.tsv` (if present) to avoid duplicating an existing experiment for the same library/run. Then inspect the sample sheet CSV(s) and demuxed FASTQ listings in each named `raw_data/Illumina/<run>/`, locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `raw_data/PacBio/<run>/`, and check available versioned files in `reference_data/labelseq/`.
 2. **Parse & match:** Extract candidate rows using `pipeline_notes` (if present) and sample-name heuristics, pairing every row to its exact R1/R2 FASTQ paths. Ignore unrelated projects on the same flowcell.
 3. **Present a concise draft table + targeted interview questions ONLY for genuine ambiguities:**
    - Missing or mismatched channels/replicates (e.g., `Halo_3` absent on `261118` — exclude the unpaired `Flag_3` from paired-channel manifests; as a safety net, Stage 2 also drops incomplete replicates with a warning).
@@ -59,4 +67,4 @@ When asked to create or update an experiment manifest, the agent follows these 7
 4. **Write `manifest.csv` & run `probe`:** Write `<expt>/manifest.csv`, run `seqtoscore-lite probe` on representative FASTQ pair(s) against the chosen BC LUT(s) + `standards.csv`, verify hit rate, orientation (`fwd`/`revcomp`), and R1/R2 overlap, and write `<expt>/config.yaml`.
 5. **Pre-Launch Confirmation Gate (Required):** Before submitting any SGE jobs or running full counting/scoring, show the user a clear summary table of **every final analysis to be launched** (output directory, BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml` files**. Wait for explicit user confirmation before launching.
 6. **Execute via SGE (or local/compute node):** Submit `seqtoscore-lite sge-script` (`01_count_array.sge` + `-hold_jid` `02_score.sge`) or run on an allocated `qlogin` compute node—never run heavy counting on a login node.
-7. **Report QC summary:** Inspect `<expt>/scores/<cell>/qc/summary.json` and report mapping rate, scored vs. excluded variants, LUT & theoretical recovery, replicate correlations, standard curve *R²*, and link to `qc/qc_report.html` (which also bundles the copied BC LUT QC report).
+7. **Verify, catalog & report QC summary:** Run `seqtoscore-lite verify <expt>` to confirm full `raw_data/` traceability and `seqtoscore-lite catalog <pipeline_outputs_root>` to refresh `experiments.tsv` + `experiments.html`. Inspect `<expt>/scores/<cell>/qc/summary.json` and report mapping rate, scored vs. excluded variants, LUT & theoretical recovery, replicate correlations, standard curve *R²*, and link to `qc/qc_report.html` (which also bundles the copied BC LUT QC report).

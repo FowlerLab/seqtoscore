@@ -44,11 +44,15 @@ uv run seqtoscore-lite score manifest.csv --config config.yaml --workspace resul
 uv run seqtoscore-lite barcode-qc --manifest barcode_qc_manifest.csv \
   --data-dir /path/to/fastqs --output-dir results/barcode_qc --cpus 4
 
-# 5. Generate SGE array-job (count) + hold_jid (score) cluster scripts
+# 5. Verify raw_data traceability & rebuild central multi-user experiment catalog
+uv run seqtoscore-lite verify results/20261118_sbg_RET_SB1_abundance_HSP90i
+uv run seqtoscore-lite catalog /shared/pipeline_outputs
+
+# 6. Generate SGE array-job (count) + hold_jid (score) cluster scripts
 uv run seqtoscore-lite sge-script manifest.csv --config config.yaml \
   --map mylib=clusters_transl_softfilter.csv.gz \
-  --workspace /shared/pipeline_outputs/LABELSEQ/my_expt \
-  --output-dir /shared/pipeline_outputs/LABELSEQ/my_expt/sge
+  --workspace /shared/pipeline_outputs/LABELSEQ/20261118_sbg_my_expt \
+  --output-dir /shared/pipeline_outputs/LABELSEQ/20261118_sbg_my_expt/sge
 ```
 
 ## Documentation

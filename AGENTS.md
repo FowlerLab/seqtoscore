@@ -15,13 +15,14 @@ This file provides practical instructions for AI agents (Antigravity, Claude Cod
 seqtoscore-lite/
 ├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (seqtoscore-lite)
 ├── src/seqtoscore_lite/
-│   ├── cli.py                           # Click CLI: probe, count, score, run, barcode-qc, import-sheet, sge-script
-│   ├── config.py                        # Manifest & YAML config dataclasses + canonical assay presets
+│   ├── cli.py                           # Click CLI: probe, count, score, run, verify, catalog, barcode-qc, import-sheet, sge-script
+│   ├── config.py                        # Manifest, ExperimentConfig, YAML config dataclasses + canonical assay presets
 │   ├── maps.py                          # Multi-map subassembly_lite/pacybara loader + universal standards.csv
 │   ├── identity.py                      # Canonical protein-level variant identity (Simon et al. 2026) or raw
 │   ├── extract.py                       # Native PE Q-score consensus merger & flank/offset/SE extractor (no PEAR)
 │   ├── probe.py                         # Offline FASTQ probe (PE/SE, orientation, offsets, flanks, Q-scale)
 │   ├── count.py                         # Stage 1: streaming FASTQ -> atomic immutable .counts.tsv.gz + .qc.json
+│   ├── provenance.py                    # Automatic provenance.json, raw_data verify, and NFS-safe experiments.tsv/.html catalog
 │   ├── barcode_qc.py                    # Map-free library barcode diversity QC (PE consensus + 1-bp collapse)
 │   ├── scoring/
 │   │   ├── filters.py                   # Collisions, min_count, min_freq, outlier barcodes
@@ -92,10 +93,11 @@ See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [
 
 ### Interview & Launch Protocol
 1. **User authenticates once** (`ssh -MNf gs`).
-2. **Agent reads `raw_data/` sample sheets read-only** and runs a concise interview only for genuine ambiguities (missing channels/replicates, `merge_mode=sum` vs. `separate_rep`, condition labels, C-term MCP tag, `standards.csv` version, BC LUT path).
-3. **Agent drafts `<expt>/manifest.csv` and runs `probe`** on representative FASTQ pair(s) to draft `<expt>/config.yaml`.
-4. **Mandatory Pre-Launch Confirmation Gate:** Before submitting any SGE jobs or running full local scoring, the agent **MUST** show the user a concise summary table of the final analyses to be run (output paths, matched BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml`**, waiting for explicit user approval before launching.
-5. **Agent generates and submits SGE jobs** (`seqtoscore-lite sge-script` + `bash sge/submit_all.sh`), monitors with `qstat`, and reports QC metrics + links to `qc/qc_report.html`.
+2. **Check existing catalog first:** Read `pipeline_outputs/experiments.tsv` (if present) to see whether an experiment already exists for the same library/run before creating a new directory. Name new experiment directories `<YYYYMMDD>_<owner>_<library>_<assay_short>_<scope>` (e.g., `20261118_sbg_RET_SB1_abundance_HSP90i`) and populate the `experiment:` block (`id`, `owner`, `description`, `status: active`, `tags`) in `config.yaml`.
+3. **Agent reads `raw_data/` sample sheets read-only** and runs a concise interview only for genuine ambiguities (missing channels/replicates, `merge_mode=sum` vs. `separate_rep`, condition labels, C-term MCP tag, `standards.csv` version, BC LUT path).
+4. **Agent drafts `<expt>/manifest.csv` and runs `probe`** on representative FASTQ pair(s) to draft `<expt>/config.yaml`.
+5. **Mandatory Pre-Launch Confirmation Gate:** Before submitting any SGE jobs or running full local scoring, the agent **MUST** show the user a concise summary table of the final analyses to be run (output paths, matched BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml`**, waiting for explicit user approval before launching.
+6. **Agent generates and submits SGE jobs** (`seqtoscore-lite sge-script` + `bash sge/submit_all.sh`), monitors with `qstat`, runs `seqtoscore-lite verify <expt>` and `seqtoscore-lite catalog <pipeline_outputs_root>`, and reports QC metrics + links to `qc/qc_report.html`.
 
 ## 6. Critical Invariants
 
