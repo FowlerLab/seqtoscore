@@ -224,6 +224,7 @@ class FilterConfig:
     outlier_min_reps: int = 2
     outlier_direction: str = "upper_only"  # "upper_only" | "two_sided"
     min_mean_barcodes: float = 5.0
+    min_reps: int = 2  # min scored replicates per variant (auto-clamped to 1 for 1-rep cells)
     exempt_standards_from_bc_cutoff: bool = True
 
 

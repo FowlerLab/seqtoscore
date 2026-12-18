@@ -6,7 +6,7 @@ Fast, cross-platform, modular barcode counting and variant scoring pipeline for 
 - **Native paired-end Q-score consensus:** Vectorized NumPy base-by-base quality consensus automatically rescues R1 cycle errors/`N`s using high-Q R2 mates across `direct_overlap`, `fixed_offset`, `flank_anchor`, `overlap_merge`, and `single_end` layouts.
 - **Two-stage incremental architecture:**
   - **Stage 1 (`count`):** Streams each FASTQ once into an atomic, immutable `.counts.tsv.gz` + `.qc.json` cache keyed by file, map, and extraction fingerprint — supporting split/multi-run sequencing (`merge_mode=sum` or `separate_rep`), shared controls (`NOBlocker`/`TP0` counted once), and mixed orientations (`fwd` gDNA + `revcomp` cDNA) in one manifest.
-  - **Stage 2 (`score`):** Fast (~1–2s) pluggable scoring, replicate error modeling, optional universal `standards.csv` calibration, and self-contained `qc_report.html` (automatically bundling copied `subassembly_lite` BC LUT QC reports).
+  - **Stage 2 (`score`):** Fast (~1–2s) pluggable scoring, replicate error modeling (dropping incomplete replicates with a warning and requiring `filters.min_reps >= 2` by default in multi-replicate runs), optional universal `standards.csv` calibration, and self-contained `qc_report.html` (automatically bundling copied `subassembly_lite` BC LUT QC reports).
 
 ## Supported Assay Presets & Scoring Modes
 

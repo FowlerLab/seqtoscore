@@ -51,7 +51,7 @@ When asked to create or update an experiment manifest, the agent follows these 7
 1. **Read inputs (read-only):** Inspect the sample sheet CSV(s) and demuxed FASTQ listings in each named `raw_data/Illumina/<run>/`, locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `raw_data/PacBio/<run>/`, and check available versioned files in `reference_data/labelseq/`.
 2. **Parse & match:** Extract candidate rows using `pipeline_notes` (if present) and sample-name heuristics, pairing every row to its exact R1/R2 FASTQ paths. Ignore unrelated projects on the same flowcell.
 3. **Present a concise draft table + targeted interview questions ONLY for genuine ambiguities:**
-   - Missing or mismatched channels/replicates (e.g., `Halo_3` absent on `261118`).
+   - Missing or mismatched channels/replicates (e.g., `Halo_3` absent on `261118` — exclude the unpaired `Flag_3` from paired-channel manifests; as a safety net, Stage 2 also drops incomplete replicates with a warning).
    - Multi-run combining: confirm `merge_mode=sum` (re-sequenced same tubes deeper) vs. `separate_rep` (independent repeat).
    - Condition label normalization (e.g., `HSp90` → `HSP90i`, `untreated` → `No_treatment` vs. `DMSO`).
    - Library/construct flags: C-terminal MCP tag (`cterm_tagged_libraries`, which excludes truncating variants on abundance/interaction), `standards.csv` version, and whether to skip standard curve (e.g., BRAF activity).

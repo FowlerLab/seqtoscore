@@ -66,7 +66,9 @@ def _assemble_cell_barcode_table(
     registry: BarcodeRegistry,
     cfg: PipelineConfig,
     cache_dir: Path,
-) -> tuple[pd.DataFrame, list[int], list[str], list[dict[str, Any]]]:
+    *,
+    log_fn=print,
+) -> tuple[pd.DataFrame, list[int], list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     """Combine cached per-sample counts into one wide barcode table for a cell.
 
     Handles:
@@ -114,6 +116,40 @@ def _assemble_cell_barcode_table(
     else:
         channels = cfg_channels
 
+    # Drop structurally incomplete replicates (e.g. Flag_3 present without Halo_3) with a clear
+    # warning so only complete replicates in the manifest are scored and counted in mean_quant_barcodes.
+    dropped_incomplete: list[dict[str, Any]] = []
+    if assay_cfg.scorer != "count_only":
+        is_wls = assay_cfg.scorer == "enrich2_wls" or (
+            assay_cfg.scorer == "enrich2" and len(channels) >= 3
+        )
+        valid_reps: list[int] = []
+        for rep in rep_ids:
+            present = [ch for ch in channels if (rep, ch) in slot_entries]
+            missing = [ch for ch in channels if (rep, ch) not in slot_entries]
+            complete = (len(present) >= 3) if is_wls else (len(missing) == 0)
+            if complete:
+                valid_reps.append(rep)
+            else:
+                rec = {
+                    "replicate": rep,
+                    "present_channels": present,
+                    "missing_channels": missing,
+                }
+                dropped_incomplete.append(rec)
+                log_fn(
+                    f"  [WARNING] {library}/{assay}: dropping incomplete replicate {rep} "
+                    f"(present={present}, missing={missing})"
+                )
+        if not valid_reps:
+            raise ValueError(
+                f"No complete replicates available for ({library}, {assay}): "
+                f"required channels={channels}; incomplete={dropped_incomplete}"
+            )
+        rep_ids = valid_reps
+
+    valid_rep_set = set(rep_ids)
+
     # Resolve unresolved vs. softfilter-resolved collisions from the live registry so
     # toggling `filters.drop_softfilter_collisions` works immediately on cached Stage 1 counts.
     has_lib_map = library in registry.library_maps
@@ -132,6 +168,8 @@ def _assemble_cell_barcode_table(
     seen_qc_ids: set[str] = set()
 
     for (rep, ch), group in sorted(slot_entries.items()):
+        if rep not in valid_rep_set:
+            continue
         for e in group:
             c_path, q_path = count_paths(cache_dir, e.sample_id)
             if not c_path.exists():
@@ -206,7 +244,7 @@ def _assemble_cell_barcode_table(
         records.append(rec)
 
     bc_df = pd.DataFrame(records)
-    return bc_df, rep_ids, channels, sample_qcs
+    return bc_df, rep_ids, channels, sample_qcs, dropped_incomplete
 
 
 def _canonicalize_lut_variants(
@@ -259,8 +297,8 @@ def score_cell(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     assay_cfg = cfg.get_assay_config(assay)
-    bc_df, rep_ids, channels, sample_qcs = _assemble_cell_barcode_table(
-        library, assay, entries, registry, cfg, cache_dir
+    bc_df, rep_ids, channels, sample_qcs, dropped_incomplete = _assemble_cell_barcode_table(
+        library, assay, entries, registry, cfg, cache_dir, log_fn=log_fn
     )
 
     # 1. Core scoring (pluggable Scorer)
@@ -344,9 +382,15 @@ def score_cell(
         )
     )
     prot_len = cfg.protein_lengths.get(library)
+    eff_min_reps = (
+        min(max(int(cfg.filters.min_reps), 0), len(rep_ids))
+        if score_res.has_scores
+        else 0
+    )
     kept_df, excluded_df = split_unscorable_variants(
         vdf,
         min_mean_barcodes=cfg.filters.min_mean_barcodes,
+        min_reps=eff_min_reps,
         exempt_standards=cfg.filters.exempt_standards_from_bc_cutoff,
         exclude_truncating=exclude_trunc,
         protein_length=prot_len,
@@ -459,9 +503,11 @@ def score_cell(
         "assay": assay,
         "condition": condition,
         "rep_ids": rep_ids,
+        "dropped_incomplete_replicates": dropped_incomplete,
         "channels": channels,
         "min_count": cfg.filters.min_count,
         "min_mean_barcodes": cfg.filters.min_mean_barcodes,
+        "min_reps": eff_min_reps,
         "score_scale": score_res.score_scale,
         "normalization": (
             score_res.metadata.get("normalize_to")

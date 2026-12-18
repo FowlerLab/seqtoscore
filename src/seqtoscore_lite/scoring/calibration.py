@@ -450,6 +450,7 @@ def split_unscorable_variants(
     variant_df: pd.DataFrame,
     *,
     min_mean_barcodes: float,
+    min_reps: int = 1,
     exempt_standards: bool,
     exclude_truncating: bool,
     protein_length: int | None = None,
@@ -469,6 +470,13 @@ def split_unscorable_variants(
     if exempt_standards:
         below_bc = below_bc & (~is_ctrl)
     reasons = reasons.mask(below_bc & (reasons == ""), f"mean_quant_barcodes<{min_mean_barcodes}")
+
+    # Minimum scored replicates cutoff (e.g. excludes 1-of-3 partial-dropout variants with no CI)
+    if min_reps > 0 and "score_n_reps" in df.columns:
+        below_reps = pd.to_numeric(df["score_n_reps"], errors="coerce").fillna(0) < min_reps
+        if exempt_standards:
+            below_reps = below_reps & (~is_ctrl)
+        reasons = reasons.mask(below_reps & (reasons == ""), f"score_n_reps<{min_reps}")
 
     # C-terminal MCP tag truncation (nonsense / frameshift)
     if exclude_truncating:

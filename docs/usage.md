@@ -79,5 +79,5 @@ Inside `<workspace>/`:
     - **Standardized score track:** `std_score_1..k, std_score_mean, std_score_sd, std_score_se, std_score_ci_low, std_score_ci_high, std_score_n_reps` *(populated whenever `standards.csv` has assigned values for the assay)*
     - **Classification:** `classification, std_classification` (`low` / `wt-like` / `high` vs. synonymous 2.5%–97.5%)
   - `barcode_scores.tsv.gz` — full barcode-level audit trail (raw counts, filtered counts, collision/low-count/outlier flags, per-barcode scores, `variant_in_score_table`, `variant_exclusion_reason`).
-  - `excluded_variants.tsv` — auditable table of variants excluded by `min_mean_barcodes`, C-terminal tag truncation, construct-junction bounds, or `unknown_genotype`.
-  - `qc/summary.json` & `qc/qc_report.html` — machine-readable QC metrics (`score_scale`, `normalization`, correlations, LUT & theoretical recovery) and self-contained HTML report with embedded plots and copied BC LUT QC report.
+  - `excluded_variants.tsv` — auditable table of variants excluded by `min_mean_barcodes`, `min_reps` (`score_n_reps<2` by default in multi-replicate runs; auto-clamped to `1` for 1-rep cells), C-terminal tag truncation, construct-junction bounds, or `unknown_genotype`.
+  - `qc/summary.json` & `qc/qc_report.html` — machine-readable QC metrics (`score_scale`, `normalization`, `dropped_incomplete_replicates`, `min_reps`, correlations, LUT & theoretical recovery) and self-contained HTML report with embedded plots and copied BC LUT QC report.

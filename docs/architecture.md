@@ -35,10 +35,12 @@ Real NextSeq 2000 `2×16 bp`, `2×18 bp`, and `2×25 bp` barcode runs frequently
 | `enrich2` *(auto)* | `growth` | **Variant summed counts** | Auto-dispatches **2 channels → `enrich2_ratio`** (Rubin et al., 2017 log-ratio + `+0.5` pseudocount + exact Poisson SE) and **≥3 timepoints → `enrich2_wls`** (vectorized WLS slope on $x = t / \max(t)$ + exact `SE_slope`). Filters collisions & outlier barcodes, then sums passing counts per variant (exact Enrich2 behavior). |
 | `count_only` | `count_only` | **Variant summed counts** | Aggregates raw counts & Option-B frequencies per channel/replicate with full LUT/missense coverage QC HTML and no score transformation. |
 
-### Error Models (`scoring/error_models.py` via `register_error_model`)
-- `replicate_t`: unweighted replicate mean, sample SD, SEM, and two-sided Student's *t* 95% CI.
+### Error Models & Replicate Dropout Policy (`scoring/error_models.py` via `register_error_model`)
+- `replicate_t`: unweighted replicate mean, sample SD, SEM, and two-sided Student's *t* 95% CI with `df = k - 1` over the `k = score_n_reps` finite replicates.
 - `enrich2_rml`: Demidenko (2013) / Enrich2 restricted maximum-likelihood random-effects meta-analysis combining per-replicate `(score_r, se_r^2)` into inverse-variance weighted $\hat{\beta}_{\text{ML}}$, SE, and normal 95% CI.
 - `error.model: auto` *(default)* automatically selects `enrich2_rml` when per-replicate SEs are emitted (`enrich2*`) and `replicate_t` otherwise.
+- **Incomplete replicates:** Before scoring, any replicate missing a required channel in the manifest (e.g., `Flag_3` present without `Halo_3`) is dropped with a logged warning and recorded under `dropped_incomplete_replicates` in `qc/summary.json`, so `mean_quant_barcodes` and `score_*` only reflect complete replicates.
+- **Partial-replicate variant dropout:** `score_n_reps` records how many complete replicates produced a finite score for each variant. `filters.min_reps` defaults to `2` (automatically clamped to `1` for 1-replicate cells): variants with only 1 scored replicate in a multi-replicate run move to `excluded_variants.tsv` (`score_n_reps<2`), whereas 2-of-3 variants remain scored with a properly widened CI (`df = 1`) and `mean_quant_barcodes` averaged across all complete replicates.
 
 ### Collision Handling & Canonical Variant Identity
 - **Unresolved vs. softfilter-resolved collisions (`maps.py`, `pipeline.py`):**

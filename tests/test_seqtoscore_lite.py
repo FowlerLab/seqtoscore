@@ -1109,5 +1109,159 @@ def test_softfilter_vs_unresolved_collisions_and_stage2_toggle(tmp_path: Path):
     assert vdf_drop.loc["A10V", "quant_barcodes_rep_1"] == 1
 
 
+def test_incomplete_replicate_dropped_with_warning(tmp_path: Path):
+    """Verify structurally incomplete replicates (e.g. Flag_3 without Halo_3) are dropped
+    before scoring with a warning and do not dilute mean_quant_barcodes."""
+    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore_lite.maps import load_registry
+    from seqtoscore_lite.pipeline import run_pipeline
+
+    bcs = _rand_bcs(10, length=16, seed=101)
+    map_rows = [(bcs[i], "WT") for i in range(5)] + [(bcs[5 + i], "A10V") for i in range(5)]
+    map_csv = tmp_path / "ret.csv"
+    map_csv.write_text(
+        "barcode,aaChanges,size\n" + "\n".join(f"{b},{v},10" for b, v in map_rows) + "\n",
+        encoding="utf-8",
+    )
+
+    def write_fq(name: str, cnts: dict[str, int]) -> Path:
+        recs, idx = [], 0
+        for bc, n in cnts.items():
+            for _ in range(n):
+                idx += 1
+                recs.append((f"r{idx}", bc, "I" * 16))
+        p = tmp_path / f"{name}.fastq.gz"
+        _write_fq_gz(p, recs)
+        return p
+
+    base_ht = {b: 100 for b in bcs}
+    base_flag = {b: (100 if i < 5 else 200) for i, b in enumerate(bcs)}
+    f_flag1 = write_fq("flag1", base_flag)
+    f_ht1 = write_fq("ht1", base_ht)
+    f_flag2 = write_fq("flag2", base_flag)
+    f_ht2 = write_fq("ht2", base_ht)
+    f_flag3 = write_fq("flag3", base_flag)  # Rep 3 has NO Halo/HT!
+
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(
+        "library,assay,condition,replicate,channel,run_id,r1\n"
+        f"ret,labelseq_abundance,untreated,1,Flag,r1,{f_flag1.name}\n"
+        f"ret,labelseq_abundance,untreated,1,Halo,r1,{f_ht1.name}\n"
+        f"ret,labelseq_abundance,untreated,2,Flag,r1,{f_flag2.name}\n"
+        f"ret,labelseq_abundance,untreated,2,Halo,r1,{f_ht2.name}\n"
+        f"ret,labelseq_abundance,untreated,3,Flag,r1,{f_flag3.name}\n",
+        encoding="utf-8",
+    )
+    samples = load_manifest(manifest, data_dir=tmp_path)
+    reg = load_registry([("ret", map_csv)])
+    cfg = PipelineConfig(
+        extract=ExtractConfig(mode="single_end", orientation="fwd", barcode_len=16),
+        filters=FilterConfig(min_count=10, min_mean_barcodes=5.0, min_reps=2, outlier_enabled=False),
+    )
+    logs: list[str] = []
+    ws = tmp_path / "ws_incomp"
+    run_pipeline(samples, reg, [("ret", map_csv)], None, cfg, ws, cpus=1, skip_qc=True, log_fn=logs.append)
+
+    assert any("dropping incomplete replicate 3" in msg for msg in logs)
+    cell = ws / "scores/ret__labelseq_abundance__untreated"
+    summ = json.loads((cell / "qc/summary.json").read_text())
+    assert summ["rep_ids"] == [1, 2]
+    assert summ["dropped_incomplete_replicates"] == [
+        {"replicate": 3, "present_channels": ["Flag"], "missing_channels": ["HT"]}
+    ]
+    vdf = pd.read_csv(cell / "variant_scores.tsv", sep="\t").set_index("variant")
+    assert "score_3" not in vdf.columns
+    # A10V has 5 BCs in rep 1 & rep 2 -> mean_quant_barcodes MUST be 5.0 (not 10/3=3.33!)
+    assert vdf.loc["A10V", "mean_quant_barcodes"] == pytest.approx(5.0)
+    assert vdf.loc["A10V", "score_mean"] == pytest.approx(2.0, abs=1e-6)
+
+
+def test_partial_replicate_dropout_and_min_reps_filter(tmp_path: Path):
+    """Verify partial-replicate dropout: 2-of-3 stays scored with widened CI, while 1-of-3
+    (even when clearing min_mean_barcodes) is excluded by default `min_reps=2`."""
+    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore_lite.maps import load_registry
+    from seqtoscore_lite.pipeline import run_pipeline, run_scoring
+
+    bcs = _rand_bcs(12, length=16, seed=202)
+    # WT: 3 BCs in all 3 reps; A10V: 3 BCs in reps 1 & 2 (drops out in rep 3);
+    # D20A: 6 BCs in rep 1 ONLY (mean_quant_barcodes = 6/3 = 2.0, but score_n_reps = 1!)
+    map_rows = (
+        [(bcs[i], "WT") for i in range(3)]
+        + [(bcs[3 + i], "A10V") for i in range(3)]
+        + [(bcs[6 + i], "D20A") for i in range(6)]
+    )
+    map_csv = tmp_path / "lib.csv"
+    map_csv.write_text(
+        "barcode,aaChanges,size\n" + "\n".join(f"{b},{v},10" for b, v in map_rows) + "\n",
+        encoding="utf-8",
+    )
+
+    def write_fq(name: str, cnts: dict[str, int]) -> Path:
+        recs, idx = [], 0
+        for bc, n in cnts.items():
+            for _ in range(n):
+                idx += 1
+                recs.append((f"r{idx}", bc, "I" * 16))
+        p = tmp_path / f"{name}.fastq.gz"
+        _write_fq_gz(p, recs)
+        return p
+
+    m_rows = []
+    for rep in (1, 2, 3):
+        ht_cnts = {b: 100 for b in bcs[:3]}
+        fl_cnts = {b: 100 for b in bcs[:3]}
+        if rep in (1, 2):
+            for b in bcs[3:6]:
+                ht_cnts[b] = 100
+                fl_cnts[b] = 50 if rep == 1 else 60
+        if rep == 1:
+            for b in bcs[6:12]:
+                ht_cnts[b] = 100
+                fl_cnts[b] = 30
+        pf = write_fq(f"fl_{rep}", fl_cnts)
+        ph = write_fq(f"ht_{rep}", ht_cnts)
+        m_rows.append(f"lib1,labelseq_abundance,No_treatment,{rep},Flag,r1,{pf.name}")
+        m_rows.append(f"lib1,labelseq_abundance,No_treatment,{rep},Halo,r1,{ph.name}")
+
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(
+        "library,assay,condition,replicate,channel,run_id,r1\n" + "\n".join(m_rows) + "\n",
+        encoding="utf-8",
+    )
+    samples = load_manifest(manifest, data_dir=tmp_path)
+    reg = load_registry([("lib1", map_csv)])
+    ws = tmp_path / "ws_minreps"
+    cfg = PipelineConfig(
+        extract=ExtractConfig(mode="single_end", orientation="fwd", barcode_len=16),
+        filters=FilterConfig(min_count=10, min_mean_barcodes=2.0, min_reps=2, outlier_enabled=False),
+    )
+    run_pipeline(samples, reg, [("lib1", map_csv)], None, cfg, ws, cpus=1, skip_qc=True)
+
+    cell = ws / "scores/lib1__labelseq_abundance__No_treatment"
+    vdf = pd.read_csv(cell / "variant_scores.tsv", sep="\t").set_index("variant")
+    edf = pd.read_csv(cell / "excluded_variants.tsv", sep="\t").set_index("variant")
+
+    # WT (3/3) and A10V (2/3) are scored with finite CIs
+    assert vdf.loc["WT", "score_n_reps"] == 3
+    assert vdf.loc["A10V", "score_n_reps"] == 2
+    assert np.isfinite(vdf.loc["A10V", "score_ci_low"])
+    assert np.isfinite(vdf.loc["A10V", "score_ci_high"])
+    # D20A (1/3, mean_quant_barcodes=2.0) is excluded by min_reps=2!
+    assert "D20A" not in vdf.index
+    assert edf.loc["D20A", "exclusion_reason"] == "score_n_reps<2"
+
+    # Setting min_reps=1 in Stage 2 brings D20A back into variant_scores.tsv
+    cfg1 = PipelineConfig(
+        extract=ExtractConfig(mode="single_end", orientation="fwd", barcode_len=16),
+        filters=FilterConfig(min_count=10, min_mean_barcodes=2.0, min_reps=1, outlier_enabled=False),
+    )
+    run_scoring(samples, reg, cfg1, ws, skip_qc=True)
+    vdf1 = pd.read_csv(cell / "variant_scores.tsv", sep="\t").set_index("variant")
+    assert vdf1.loc["D20A", "score_n_reps"] == 1
+    assert np.isnan(vdf1.loc["D20A", "score_ci_low"])
+
+
+
 
 
