@@ -445,7 +445,12 @@ def score_cell(
         for r in rep_ids
         for col in (f"freq_{ch}_{r}",)
     ]
-    ratio_cols = [f"ratio_{r}" for r in rep_ids] + ["ratio_mean"]
+    raw_metric_cols = (
+        [f"ratio_{r}" for r in rep_ids]
+        + ["ratio_mean"]
+        + [f"weighted_bin_{r}" for r in rep_ids]
+        + ["weighted_bin_mean"]
+    )
     raw_score_cols = [f"raw_score_{r}" for r in rep_ids] if any_gain_corrected else []
     score_track_cols = (
         [f"score_{r}" for r in rep_ids]
@@ -465,7 +470,7 @@ def score_cell(
     ordered_cols = [
         c
         for c in (
-            id_cols + support_cols + count_freq_cols + ratio_cols + raw_score_cols
+            id_cols + support_cols + count_freq_cols + raw_metric_cols + raw_score_cols
             + score_track_cols + std_track_cols + cls_cols
         )
         if c in kept_df.columns

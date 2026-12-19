@@ -75,7 +75,7 @@ Inside `<workspace>/`:
     - **Identity:** `library, assay, condition, variant, hgvs_p, mutation_type, variant_category, wt_aa, mut_aa, position`
     - **Support:** `total_barcodes, mean_quant_barcodes, quant_barcodes_rep_1..k, variant_frequency`
     - **Raw counts & frequencies (Option B, pre-filter):** `count_<ch>_1..k, freq_<ch>_1..k`
-    - **Raw ratio / bin metric:** `ratio_1..k, ratio_mean`
+    - **Raw unnormalized metric:** `ratio_1..k, ratio_mean` (for `labelseq_*` / `growth`), or `weighted_bin_1..k, weighted_bin_mean` (for `sortseq`)
     - **Primary score track:** `score_1..k, score_mean, score_sd, score_se, score_ci_low, score_ci_high, score_n_reps` *(plus `se_1..k`, `intercept_1..k`, `score_rml_eps` for Enrich2, and `raw_score_1..k` when gain correction triggers)*
     - **Standardized score track:** `std_score_1..k, std_score_mean, std_score_sd, std_score_se, std_score_ci_low, std_score_ci_high, std_score_n_reps` *(populated whenever `standards.csv` has assigned values for the assay)*
     - **Classification:** `classification, std_classification` (`low` / `wt-like` / `high` vs. synonymous 2.5%–97.5%)

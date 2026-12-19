@@ -257,12 +257,12 @@ class WeightedBinScorer:
          barcodes) and compute per-bin variant frequencies `F_{v,b,r} = C_{v,b,r} / sum_k C_{k,b,r}`
          (mathematically identical to summing barcode bin frequencies per variant).
       3. Compute variant raw weighted bin score:
-         `ratio_{v,r} = sum_b (w_b * F_{v,b,r}) / sum_b F_{v,b,r}`
+         `weighted_bin_{v,r} = sum_b (w_b * F_{v,b,r}) / sum_b F_{v,b,r}`
          using uniform weights `[1/B, 2/B, ..., 1.0]` by default (or `assay_cfg.bin_weights`).
       4. Normalize per replicate at the variant level:
-         - `wt_nonsense` (default): `(ratio - med_nonsense) / (wt_ref - med_nonsense)` -> WT=1, nonsense=0
-         - `wt`: `ratio / wt_ref`
-         - `synonymous`: `ratio / med_syn`
+         - `wt_nonsense` (default): `(weighted_bin - med_nonsense) / (wt_ref - med_nonsense)` -> WT=1, nonsense=0
+         - `wt`: `weighted_bin / wt_ref`
+         - `synonymous`: `weighted_bin / med_syn`
          - `none`: unnormalized weighted bin score
     """
 
@@ -294,7 +294,7 @@ class WeightedBinScorer:
         bc["flag_collision"] = bc["collision"].astype(bool) | (nuniq > 1)
 
         low_any = np.zeros(len(bc), dtype=bool)
-        ratio_cols: list[str] = []
+        wb_cols: list[str] = []
         total_filt_reads: dict[str, float] = {}
 
         for rep in rep_ids:
@@ -330,23 +330,23 @@ class WeightedBinScorer:
 
             denom = np.nansum(freq_mat, axis=1)
             num = np.nansum(freq_mat * weights[None, :], axis=1)
-            r_col = f"ratio_{rep}"
+            wb_col = f"weighted_bin_{rep}"
             with np.errstate(divide="ignore", invalid="ignore"):
-                r_vals = np.where((denom > 0) & (~np.isnan(freq_mat).all(axis=1)), num / denom, np.nan)
-            bc[r_col] = r_vals
-            ratio_cols.append(r_col)
+                wb_vals = np.where((denom > 0) & (~np.isnan(freq_mat).all(axis=1)), num / denom, np.nan)
+            bc[wb_col] = wb_vals
+            wb_cols.append(wb_col)
 
         bc["flag_low_count"] = low_any
 
         # Outlier barcode removal prior to summing passing barcode counts into variants
-        outliers = flag_outlier_barcodes(bc, ratio_cols, filter_cfg)
+        outliers = flag_outlier_barcodes(bc, wb_cols, filter_cfg)
         bc["flag_outlier"] = outliers
         if outliers.any():
             for rep in rep_ids:
-                cols_to_mask = [f"filt_{ch}_{rep}" for ch in channels] + [f"ratio_{rep}"]
+                cols_to_mask = [f"filt_{ch}_{rep}" for ch in channels] + [f"weighted_bin_{rep}"]
                 bc.loc[outliers, cols_to_mask] = np.nan
 
-        bc["ratio_mean"] = bc[ratio_cols].mean(axis=1)
+        bc["weighted_bin_mean"] = bc[wb_cols].mean(axis=1)
 
         bc_for_agg = bc[~bc["flag_collision"]] if filter_cfg.drop_collisions else bc
         grp = bc_for_agg.groupby("variant", sort=True)
@@ -355,14 +355,14 @@ class WeightedBinScorer:
             ["hgvs_p", "mutation_type", "variant_category", "wt_aa", "mut_aa", "position", "source"]
         ].first()
         v_tot_bc = grp["barcode"].size().rename("total_barcodes")
-        q_counts = grp[ratio_cols].count()
+        q_counts = grp[wb_cols].count()
         q_counts.columns = [f"quant_barcodes_rep_{r}" for r in rep_ids]
         q_counts["mean_quant_barcodes"] = q_counts.mean(axis=1)
 
         # Sum passing filtered barcode counts per variant per bin, then compute bin frequencies
         # and variant-level weighted bin scores (mathematically identical to summing barcode bin
         # frequencies across barcodes of each variant).
-        v_ratios = pd.DataFrame(index=v_meta.index)
+        v_wbs = pd.DataFrame(index=v_meta.index)
         for rep in rep_ids:
             filt_cols = [f"filt_{ch}_{rep}" for ch in channels]
             v_bin_cnt = grp[filt_cols].sum(min_count=1).to_numpy(dtype=float)
@@ -378,9 +378,9 @@ class WeightedBinScorer:
             denom = np.nansum(v_freq_mat, axis=1)
             num = np.nansum(v_freq_mat * weights[None, :], axis=1)
             with np.errstate(divide="ignore", invalid="ignore"):
-                r_vals = np.where((denom > 0) & (~np.isnan(v_freq_mat).all(axis=1)), num / denom, np.nan)
-            v_ratios[f"ratio_{rep}"] = r_vals
-        v_ratios["ratio_mean"] = v_ratios[ratio_cols].mean(axis=1)
+                wb_vals = np.where((denom > 0) & (~np.isnan(v_freq_mat).all(axis=1)), num / denom, np.nan)
+            v_wbs[f"weighted_bin_{rep}"] = wb_vals
+        v_wbs["weighted_bin_mean"] = v_wbs[wb_cols].mean(axis=1)
 
         # Variant-level per-replicate normalization (WT = 1.0, nonsense = 0.0 by default)
         norm_mode = assay_cfg.normalize_to.lower()
@@ -391,11 +391,11 @@ class WeightedBinScorer:
         norm_anchors: dict[str, dict[str, float | None]] = {}
         v_scores = pd.DataFrame(index=v_meta.index)
         for rep in rep_ids:
-            r_col = f"ratio_{rep}"
+            wb_col = f"weighted_bin_{rep}"
             s_col = f"score_{rep}"
-            wt_vals = v_ratios.loc[wt_mask, r_col].dropna()
-            syn_vals = v_ratios.loc[syn_mask, r_col].dropna()
-            non_vals = v_ratios.loc[non_mask, r_col].dropna()
+            wt_vals = v_wbs.loc[wt_mask, wb_col].dropna()
+            syn_vals = v_wbs.loc[syn_mask, wb_col].dropna()
+            non_vals = v_wbs.loc[non_mask, wb_col].dropna()
             wt_ref = (
                 float(wt_vals.median())
                 if len(wt_vals)
@@ -405,39 +405,35 @@ class WeightedBinScorer:
             syn_ref = float(syn_vals.median()) if len(syn_vals) else float("nan")
 
             if norm_mode == "wt_nonsense" and np.isfinite(wt_ref) and np.isfinite(non_ref) and abs(wt_ref - non_ref) > 1e-9:
-                v_scores[s_col] = (v_ratios[r_col] - non_ref) / (wt_ref - non_ref)
-                bc[s_col] = (bc[r_col] - non_ref) / (wt_ref - non_ref)
+                v_scores[s_col] = (v_wbs[wb_col] - non_ref) / (wt_ref - non_ref)
+                bc[s_col] = (bc[wb_col] - non_ref) / (wt_ref - non_ref)
             elif norm_mode == "wt" and np.isfinite(wt_ref) and wt_ref > 0:
-                v_scores[s_col] = v_ratios[r_col] / wt_ref
-                bc[s_col] = bc[r_col] / wt_ref
+                v_scores[s_col] = v_wbs[wb_col] / wt_ref
+                bc[s_col] = bc[wb_col] / wt_ref
             elif norm_mode == "synonymous" and np.isfinite(syn_ref) and syn_ref > 0:
-                v_scores[s_col] = v_ratios[r_col] / syn_ref
-                bc[s_col] = bc[r_col] / syn_ref
+                v_scores[s_col] = v_wbs[wb_col] / syn_ref
+                bc[s_col] = bc[wb_col] / syn_ref
             elif norm_mode == "none":
-                v_scores[s_col] = v_ratios[r_col]
-                bc[s_col] = bc[r_col]
+                v_scores[s_col] = v_wbs[wb_col]
+                bc[s_col] = bc[wb_col]
             elif np.isfinite(wt_ref) and wt_ref > 0:
-                v_scores[s_col] = v_ratios[r_col] / wt_ref
-                bc[s_col] = bc[r_col] / wt_ref
+                v_scores[s_col] = v_wbs[wb_col] / wt_ref
+                bc[s_col] = bc[wb_col] / wt_ref
             else:
-                v_scores[s_col] = v_ratios[r_col]
-                bc[s_col] = bc[r_col]
+                v_scores[s_col] = v_wbs[wb_col]
+                bc[s_col] = bc[wb_col]
 
             norm_anchors[str(rep)] = {
                 "wt_ref": None if np.isnan(wt_ref) else wt_ref,
                 "nonsense_median": None if np.isnan(non_ref) else non_ref,
             }
 
-        v_raw_scores = v_scores.rename(
-            columns={f"score_{r}": f"raw_score_{r}" for r in rep_ids}
-        )
-
         raw_sum_frames, total_raw_reads = _build_option_b_raw_frames(
             bc_for_agg, grp, channels, rep_ids
         )
 
         variant_df = pd.concat(
-            [v_meta, v_tot_bc, q_counts, *raw_sum_frames, v_ratios, v_raw_scores, v_scores],
+            [v_meta, v_tot_bc, q_counts, *raw_sum_frames, v_wbs, v_scores],
             axis=1,
         ).reset_index()
 

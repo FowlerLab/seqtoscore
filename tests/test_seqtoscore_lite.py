@@ -553,6 +553,9 @@ def test_weighted_bin_vampseq_scorer():
     assert vdf.loc["A10V", "score_1"] == pytest.approx(vdf.loc["A10V", "score_2"], abs=1e-6)
     assert vdf.loc["Q20*", "quant_barcodes_rep_1"] == 3
     assert res.metadata["aggregation"] == "variant_freq_sum"
+    assert {"weighted_bin_1", "weighted_bin_2", "weighted_bin_mean"}.issubset(vdf.columns)
+    assert not any(c.startswith(("ratio_", "raw_score_")) for c in vdf.columns)
+    assert not any(c.startswith(("ratio_", "raw_score_")) for c in res.barcode_df.columns)
 
     # Depth-weighting check (variant-level frequency sum):
     # Variant D30A has 1 deep Q1 barcode (10,000 reads in Q1) + 2 shallow Q4 barcodes (20 reads in Q4).
