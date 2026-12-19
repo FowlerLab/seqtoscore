@@ -1666,6 +1666,51 @@ def test_slack_summary_qc_pdf_and_mocked_upload(tmp_path: Path, monkeypatch):
     assert any("files.completeUploadExternal" in u for u in calls)
 
 
+def test_bclconvert_demux_subdir_and_custom_pipeline_notes(tmp_path: Path) -> None:
+    """import_pooling_sheet auto-descends into <run>/demux/ and parses custom_pipeline_notes."""
+    from seqtoscore.sge import find_run_sample_sheet, import_pooling_sheet
+
+    run_dir = tmp_path / "261217_VH00123_45_AACDEFGM5"
+    demux_dir = run_dir / "demux"
+    demux_dir.mkdir(parents=True)
+    (demux_dir / "EGFR_SB1_HSP90i_Flag_1_S1_R1_001.fastq.gz").write_bytes(b"")
+    (demux_dir / "EGFR_SB1_HSP90i_Flag_1_S1_R2_001.fastq.gz").write_bytes(b"")
+    (demux_dir / "Undetermined_S0_R1_001.fastq.gz").write_bytes(b"")
+
+    ss = demux_dir / "SampleSheet.csv"
+    ss.write_text(
+        "[Header]\n"
+        "FileFormatVersion,2\n"
+        "\n"
+        "[BCLConvert_Settings]\n"
+        "SoftwareVersion,4.4.6\n"
+        "\n"
+        "[BCLConvert_Data]\n"
+        "Sample_ID,Index,Index2,Sample_Project,custom_pipeline_notes\n"
+        'EGFR_SB1_HSP90i_Flag_1,CAGGATAA,GAGTCTGT,EGFR_SB1,"pipeline=labelseq; library=EGFR_SB1; assay=labelseq_abundance; condition=HSP90i; channel=Flag; rep=1"\n',
+        encoding="utf-8",
+    )
+
+    # Passing the parent native run directory resolves demux/SampleSheet.csv + FASTQs
+    assert find_run_sample_sheet(run_dir) == ss
+    rows = import_pooling_sheet(run_dir)
+    assert len(rows) == 1
+    assert rows[0]["run_id"] == "261217_VH00123_45_AACDEFGM5"
+    assert rows[0]["library"] == "EGFR_SB1"
+    assert rows[0]["assay"] == "labelseq_abundance"
+    assert rows[0]["condition"] == "HSP90i"
+    assert rows[0]["channel"] == "Flag"
+    assert rows[0]["replicate"] == "1"
+    assert rows[0]["r1"] == "EGFR_SB1_HSP90i_Flag_1_S1_R1_001.fastq.gz"
+    assert rows[0]["r2"] == "EGFR_SB1_HSP90i_Flag_1_S1_R2_001.fastq.gz"
+
+    # Passing <run>/demux directly preserves parent run_id
+    rows_sub = import_pooling_sheet(demux_dir)
+    assert len(rows_sub) == 1
+    assert rows_sub[0]["run_id"] == "261217_VH00123_45_AACDEFGM5"
+
+
+
 
 
 
