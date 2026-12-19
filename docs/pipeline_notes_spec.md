@@ -47,7 +47,7 @@ Add a single **`pipeline_notes`** column to the sample sheet (`bcl2fastq` v2.20 
 | `condition` | recommended | `No_treatment`, `DMSO`, `HSP90i`, `SerumStarve`, `CIAR`, `LZTR1ko`, `untreated` | Defaults to `No_treatment` if omitted. |
 | `channel` | yes | `Flag`, `Halo`/`HT`, `pEM1`, `E40`, `Strep` | Numerator or denominator channel. |
 | `rep` | yes | `1`, `2`, `3`, ... | Biological/technical replicate index. |
-| `lut` | optional | `PacBio/260910` | Hints which `raw_data/pacbio/<run>/` BC LUT to use. |
+| `lut` | optional | `SUBASSEMBLY/260910` | Hints which `pipeline_outputs/SUBASSEMBLY/<run>/` BC LUT to use (legacy `raw_data/pacbio/<run>/` also supported). |
 | `standards` | optional | `20261217_F8_standards.csv`, `none` | Versioned CSV in `reference_data/`. |
 | `reseq_of` | optional | `20261125` | Marks deeper re-sequencing of the same tubes (`merge_mode=sum`); also auto-detected from `_reseq_<DATE>` in `Sample_ID`. Use `repeat_of=<DATE>` for independent repeats (`merge_mode=separate_rep`). |
 
@@ -55,7 +55,7 @@ Add a single **`pipeline_notes`** column to the sample sheet (`bcl2fastq` v2.20 
 ```text
 pipeline=labelseq; library=EGFR_SB1; assay=labelseq_abundance; condition=HSP90i; channel=Flag; rep=1
 pipeline=labelseq; library=RET_SB2; assay=labelseq_abundance; condition=DMSO; channel=Halo; rep=2; reseq_of=20261125
-pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition=SerumStarve; channel=pEM1; rep=3; lut=PacBio/260815
+pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition=SerumStarve; channel=pEM1; rep=3; lut=SUBASSEMBLY/260815
 ```
 
 ---

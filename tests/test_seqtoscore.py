@@ -1286,14 +1286,14 @@ def test_provenance_verify_and_multiuser_catalog(tmp_path: Path):
         == "20261118_sbg_RET_SB1_abundance_HSP90i"
     )
 
-    raw_ill = tmp_path / "raw_data/Illumina/261118"
-    raw_pb = tmp_path / "raw_data/PacBio/260910"
-    raw_ill.mkdir(parents=True)
-    raw_pb.mkdir(parents=True)
+    raw_ill = tmp_path / "raw_data/illumina/261118/demux"
     outputs_root = tmp_path / "pipeline_outputs"
+    subasm_pb = outputs_root / "SUBASSEMBLY/260910/runs/RET_SB1/m84046_RET_SB1_clustering"
+    raw_ill.mkdir(parents=True)
+    subasm_pb.mkdir(parents=True)
 
     bcs = _rand_bcs(6, length=16, seed=303)
-    map_csv = raw_pb / "RET_SB1_clusters_transl_softfilter.csv"
+    map_csv = subasm_pb / "clusters_transl_softfilter.csv"
     map_csv.write_text(
         "barcode,aaChanges,size\n"
         + "\n".join(f"{b},{'WT' if i < 3 else 'A10V'},10" for i, b in enumerate(bcs))
@@ -1369,11 +1369,16 @@ def test_provenance_verify_and_multiuser_catalog(tmp_path: Path):
     assert prov1["inputs"]["illumina_runs"] == ["261118"]
     assert prov1["inputs"]["maps"]["RET_SB1"]["pacbio_run"] == "260910"
 
-    # 2. verify_workspace passes cleanly against raw_data root
+    # 2. verify_workspace passes cleanly against raw_data root (auto-allowing sibling pipeline_outputs/SUBASSEMBLY)
     v_ok = verify_workspace(ws1, raw_data_roots=[tmp_path / "raw_data"])
     assert v_ok["ok"] is True
     assert v_ok["errors"] == []
     assert v_ok["warnings"] == []
+
+    # Legacy raw_data/pacbio/<run>/ paths also still infer pacbio_run cleanly
+    from seqtoscore.provenance import _infer_pacbio_run
+    assert _infer_pacbio_run(tmp_path / "raw_data/pacbio/260910/RET_SB1/clusters_transl_softfilter.csv.gz") == "260910"
+    assert _infer_pacbio_run(map_csv) == "260910"
 
     # 3. build_catalog combines both users' experiments into experiments.tsv + experiments.html
     cat = build_catalog(outputs_root)

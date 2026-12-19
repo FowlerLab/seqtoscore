@@ -84,6 +84,16 @@ def _infer_raw_run(path: Path, instrument_token: str) -> str:
     return Path(path).resolve().parent.name
 
 
+def _infer_pacbio_run(path: Path) -> str:
+    """Infer PacBio run ID from canonical pipeline_outputs/SUBASSEMBLY/<run>/... or legacy raw_data/pacbio/<run>/..."""
+    parts = Path(path).resolve().parts
+    for token in ("subassembly", "pacbio"):
+        for i, tok in enumerate(parts):
+            if tok.lower() == token and i + 1 < len(parts) - 1:
+                return parts[i + 1]
+    return Path(path).resolve().parent.name
+
+
 def _infer_assay_class(workspace: Path, cells: list[dict[str, Any]]) -> str:
     parent = workspace.resolve().parent.name
     if parent.upper() in ("LABELSEQ", "SORTSEQ", "GROWTH", "LIBRARYBUILD"):
@@ -197,7 +207,7 @@ def write_provenance(
     maps_info: dict[str, Any] = {}
     for lib, mp in sorted(map_paths_by_lib.items()):
         meta = _file_meta(mp, hash_small=True) or {"path": str(Path(mp).resolve()), "exists": False}
-        meta["pacbio_run"] = _infer_raw_run(Path(meta["path"]), "pacbio")
+        meta["pacbio_run"] = _infer_pacbio_run(Path(meta["path"]))
         if lib in registry.library_maps:
             df = registry.library_maps[lib]
             meta["n_barcodes"] = int(len(df))
@@ -394,8 +404,9 @@ def verify_workspace(
     workspace: Path,
     *,
     raw_data_roots: list[Path] | None = None,
+    lut_roots: list[Path] | None = None,
 ) -> dict[str, Any]:
-    """Verify every raw_data input and scored output recorded in <workspace>/provenance.json."""
+    """Verify every input (raw_data FASTQs, pipeline_outputs/SUBASSEMBLY BC LUTs, standards) and scored output in provenance.json."""
     ws = Path(workspace).resolve()
     prov_path = ws / PROVENANCE_FILENAME
     errors: list[str] = []
@@ -413,10 +424,34 @@ def verify_workspace(
 
     prov = json.loads(prov_path.read_text(encoding="utf-8"))
     roots = [Path(r).resolve() for r in (raw_data_roots or [])]
+    # Canonical BC LUTs live under <shared>/pipeline_outputs/SUBASSEMBLY/ (with legacy fallback under raw_data/pacbio/).
+    # When raw_data_roots includes <shared>/raw_data and no explicit lut_roots are given, automatically allow
+    # sibling <shared>/pipeline_outputs/SUBASSEMBLY alongside raw_data_roots, and sibling <shared>/reference_data for standards.
+    if lut_roots is not None:
+        eff_lut_roots = [Path(r).resolve() for r in lut_roots]
+    elif roots:
+        eff_lut_roots = list(roots)
+        for r in roots:
+            if r.name.lower() == "raw_data":
+                eff_lut_roots.append((r.parent / "pipeline_outputs" / "SUBASSEMBLY").resolve())
+    else:
+        eff_lut_roots = []
+
+    eff_std_roots = list(roots)
+    for r in roots:
+        if r.name.lower() == "raw_data":
+            eff_std_roots.append((r.parent / "reference_data").resolve())
+
     n_inputs = 0
     n_outputs = 0
 
-    def _check_input(label: str, rec: dict[str, Any] | None, *, check_root: bool = True) -> None:
+    def _check_input(
+        label: str,
+        rec: dict[str, Any] | None,
+        *,
+        allowed_roots: list[Path] | None = None,
+        root_kind: str = "raw_data",
+    ) -> None:
         nonlocal n_inputs
         if not rec or not rec.get("path"):
             return
@@ -436,22 +471,22 @@ def verify_workspace(
         exp_mt = rec.get("mtime")
         if exp_mt is not None and int(st.st_mtime) != int(exp_mt):
             warnings.append(f"{label}: mtime changed since run at {p}")
-        if check_root and roots:
+        if allowed_roots:
             resolved = p.resolve()
-            if not any(str(resolved).startswith(str(r)) for r in roots):
-                warnings.append(f"{label}: path is outside configured raw_data roots ({resolved})")
+            if not any(str(resolved).startswith(str(r)) for r in allowed_roots):
+                warnings.append(f"{label}: path is outside configured {root_kind} roots ({resolved})")
 
     inputs = prov.get("inputs") or {}
-    _check_input("manifest", inputs.get("manifest"), check_root=False)
-    _check_input("config", inputs.get("config"), check_root=False)
+    _check_input("manifest", inputs.get("manifest"), allowed_roots=None)
+    _check_input("config", inputs.get("config"), allowed_roots=None)
     for lib, mrec in (inputs.get("maps") or {}).items():
-        _check_input(f"map[{lib}]", mrec, check_root=True)
-    _check_input("standards", inputs.get("standards"), check_root=True)
+        _check_input(f"map[{lib}]", mrec, allowed_roots=eff_lut_roots, root_kind="LUT / raw_data")
+    _check_input("standards", inputs.get("standards"), allowed_roots=eff_std_roots, root_kind="reference_data / raw_data")
     for fq in inputs.get("fastqs") or []:
         sid = fq.get("sample_id", "fastq")
-        _check_input(f"fastq[{sid}].r1", fq.get("r1"), check_root=True)
+        _check_input(f"fastq[{sid}].r1", fq.get("r1"), allowed_roots=roots, root_kind="raw_data")
         if fq.get("r2"):
-            _check_input(f"fastq[{sid}].r2", fq.get("r2"), check_root=True)
+            _check_input(f"fastq[{sid}].r2", fq.get("r2"), allowed_roots=roots, root_kind="raw_data")
 
     for cell in prov.get("cells") or []:
         cname = cell.get("cell_name", "cell")

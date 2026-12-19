@@ -5,20 +5,23 @@ Because wet-lab sample naming inevitably varies across people and runs, `seqtosc
 ## Shared Cluster Directory Convention
 
 ```text
-<SHARED_ROOT>/
+/net/fowler/vol1/shared/
 ├── raw_data/                                  # Immutable per-instrument-run inputs (READ-ONLY)
-│   ├── PacBio/<run_id>/                       #   SampleSheet, raw reads, subassembly_lite BC LUT + qc/
-│   ├── Illumina/<run_id>/                     #   SampleSheet, demuxed unpaired FASTQs, demux QC
-│   └── Imaging/<run_id>/
+│   ├── pacbio/<run_id>/                       #   SampleSheet + raw PacBio .hifi_reads.bam / .fastq.gz ONLY
+│   ├── illumina/<run_id>/demux/               #   SampleSheet, demuxed FASTQs, demux QC (from bclconvert)
+│   └── imaging/<run_id>/
 ├── reference_data/
 │   └── labelseq/                              # Versioned reference files (e.g. standards_v1.csv)
 └── pipeline_outputs/                          # Group-writable (`chmod g+ws`) for multi-user catalog
     ├── experiments.tsv                        # Auto-rebuilt central catalog (1 row per scored cell)
     ├── experiments.html                       # Searchable/filterable HTML dashboard across all experiments
+    ├── SUBASSEMBLY/<run_id>/                  # Canonical home for subassembly_lite BC LUTs + qc/
+    │   ├── configs/                           #   Probed & audited <library>_parameters.txt
+    │   └── runs/<library>/<prefix>_clustering/#   clusters_transl_softfilter.csv.gz, clusters_transl_filtered.csv.gz, qc/
     ├── LABELSEQ/<YYYYMMDD>_<owner>_<lib>_<assay>_<scope>/
     │   ├── manifest.csv                       #   Generated & approved via agentic workflow
     │   ├── config.yaml                        #   Probed extraction, experiment metadata & scoring params
-    │   ├── provenance.json                    #   Auto-emitted traceability record (raw_data paths, digests, versions)
+    │   ├── provenance.json                    #   Auto-emitted traceability record (raw_data/SUBASSEMBLY paths, digests, versions)
     │   ├── counts/                            #   Stage 1 atomic per-FASTQ barcode count cache
     │   ├── scores/<library>__<assay>__<cond>/ #   variant_scores.tsv, barcode_scores.tsv.gz, excluded_variants.tsv
     │   │   └── qc/                            #   qc_report.html, summary.json, bc_lut_qc/
@@ -40,13 +43,13 @@ Because wet-lab sample naming inevitably varies across people and runs, `seqtosc
 Do **not** copy-paste rows from Google Sheets into chat; just give the agent the relevant `raw_data/` run path(s) and a short plain-language description. The agent reads the sample sheets directly.
 
 ### 1. Start a new LABEL-seq experiment
-> *"Build a LABEL-seq experiment at `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` for RET SB1 abundance (untreated + HSP90i) using Illumina runs `raw_data/Illumina/261118` and `raw_data/Illumina/261217`, the PacBio BC LUT in `raw_data/PacBio/260910`, and `reference_data/labelseq/standards_v1.csv`. Draft the manifest and ask me to confirm anything ambiguous before running."*
+> *"Build a LABEL-seq experiment at `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` for RET SB1 abundance (untreated + HSP90i) using Illumina runs `raw_data/illumina/261118` and `raw_data/illumina/261217`, the PacBio BC LUT in `pipeline_outputs/SUBASSEMBLY/260910`, and `reference_data/labelseq/standards_v1.csv`. Draft the manifest and ask me to confirm anything ambiguous before running."*
 
 ### 2. Add new sequencing data to an existing experiment
-> *"Add new sequencing data from `raw_data/Illumina/261222` to `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance`. The RET SB1 DMSO tubes were sequenced deeper so sum them with existing replicates, then re-run counting (cached) and re-score."*
+> *"Add new sequencing data from `raw_data/illumina/261222` to `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance`. The RET SB1 DMSO tubes were sequenced deeper so sum them with existing replicates, then re-run counting (cached) and re-score."*
 
 ### 3. Re-run an existing experiment with a new PacBio BC LUT
-> *"Update `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` to use the new BC LUT from `raw_data/PacBio/261220` and re-run on SGE."*
+> *"Update `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` to use the new BC LUT from `pipeline_outputs/SUBASSEMBLY/261220` and re-run on SGE."*
 
 *(Because `seqtoscore`'s Stage 1 count cache hashes the BC LUT fingerprint, switching maps automatically triggers a clean recount and fresh scoring with zero stale-cache risk.)*
 
@@ -60,7 +63,7 @@ When asked to create or update an experiment manifest, the agent follows these 7
    - *(a) Future `bcl-convert` demux wrapper:* `SampleSheet.csv` already contains a `pipeline_notes` column → use it directly (single source of truth).
    - *(b) Retrospective runs:* `SampleSheet.csv` lacks `pipeline_notes` → prefer an archived `gsheet_sample_sheet_<run>.csv` in the run directory (or export the finalized Google Sheet tab write-once `chmod 0444` as `gsheet_sample_sheet_<run>.csv` with user confirmation at kickoff, plus save a copy under `<expt>/source_sample_sheets/` — **never** overwrite or edit `bcl2fastq`/`bcl-convert`'s original `SampleSheet.csv` in `raw_data/`).
    - *(c) Legacy fallback:* bare `SampleSheet.csv` parsed via `Sample_ID` heuristics + interview.
-   Also locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `raw_data/pacbio/<run>/` and versioned `standards.csv` files in `reference_data/`.
+   Also locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `pipeline_outputs/SUBASSEMBLY/<run>/` (with fallback to legacy LUTs in `raw_data/pacbio/<run>/`) and versioned `standards.csv` files in `reference_data/`.
 2. **Parse & match:** Extract candidate rows using `pipeline_notes` (if present), `_reseq_<DATE>` / `_repeat_<DATE>` tags in `Sample_ID` (which map automatically to `merge_mode=sum` vs. `separate_rep` without corrupting replicate numbers), and sample-name heuristics, pairing every row to its exact R1/R2 FASTQ paths. Ignore unrelated projects and PhiX on the same flowcell.
 3. **Present a concise draft table + targeted interview questions ONLY for genuine ambiguities:**
    - Missing or mismatched channels/replicates (e.g., `Halo_3` absent on `261118` — exclude the unpaired `Flag_3` from paired-channel manifests; as a safety net, Stage 2 also drops incomplete replicates with a warning).

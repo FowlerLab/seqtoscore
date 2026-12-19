@@ -68,7 +68,7 @@ CGATCGATCGATCGA,empty_vector_std,negative_control,,,
 ## 2. Output Files
 
 Inside `<workspace>/`:
-- `provenance.json` — complete machine-readable traceability record linking the experiment (`id`, `owner`, `status`, `description`, `seqtoscore` version/commit) back to every resolved `raw_data/` FASTQ, PacBio BC LUT, and `standards.csv` (with file sizes, mtimes, and digests) plus scored cell summaries.
+- `provenance.json` — complete machine-readable traceability record linking the experiment (`id`, `owner`, `status`, `description`, `seqtoscore` version/commit) back to every resolved `raw_data/` FASTQ, `pipeline_outputs/SUBASSEMBLY/` PacBio BC LUT, and `reference_data/` `standards.csv` (with file sizes, mtimes, and digests) plus scored cell summaries.
 - `counts/<sample_id>.counts.tsv.gz` + `<sample_id>.qc.json` — immutable Stage 1 barcode count cache.
 - `scores/<library>__<assay>__<condition>/`:
   - `variant_scores.tsv` — main variant effect table:

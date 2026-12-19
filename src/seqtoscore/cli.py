@@ -421,16 +421,28 @@ def cmd_barcode_qc(
     "raw_data_roots",
     multiple=True,
     type=click.Path(path_type=Path),
-    help="Optional expected raw_data / reference_data root(s); warns if inputs live outside.",
+    help="Optional expected raw_data root(s); sibling pipeline_outputs/SUBASSEMBLY & reference_data are auto-allowed.",
+)
+@click.option(
+    "--lut-root",
+    "lut_roots",
+    multiple=True,
+    type=click.Path(path_type=Path),
+    help="Optional expected BC LUT root(s) (e.g. pipeline_outputs/SUBASSEMBLY).",
 )
 @click.option("--strict", is_flag=True, help="Exit non-zero on warnings as well as errors.")
 def cmd_verify(
     workspace: Path,
     raw_data_roots: tuple[Path, ...],
+    lut_roots: tuple[Path, ...],
     strict: bool,
 ) -> None:
-    """Verify that all raw_data inputs and scored outputs in provenance.json exist and match."""
-    res = verify_workspace(workspace, raw_data_roots=list(raw_data_roots) or None)
+    """Verify that all raw_data FASTQs, pipeline_outputs/SUBASSEMBLY BC LUTs, and scored outputs match provenance.json."""
+    res = verify_workspace(
+        workspace,
+        raw_data_roots=list(raw_data_roots) or None,
+        lut_roots=list(lut_roots) or None,
+    )
     status = "OK" if res["ok"] else "FAILED"
     click.echo(
         f"[{status}] {res.get('experiment_id', workspace.name)}: "
