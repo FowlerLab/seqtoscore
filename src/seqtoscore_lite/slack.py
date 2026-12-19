@@ -8,6 +8,7 @@ and `chat.postMessage` — zero extra dependencies.
 from __future__ import annotations
 
 import base64
+import html as html_lib
 import io
 import json
 import os
@@ -308,7 +309,7 @@ def _load_workspace_metrics(workspace: Path) -> dict[str, Any]:
             })
 
     return {
-        "workspace": str(workspace),
+        "workspace": str(exp_meta.get("workspace") or prov.get("workspace") or workspace),
         "experiment_id": exp_id,
         "owner": owner,
         "description": description,
@@ -376,7 +377,7 @@ def build_run_summary_message(
 
 
 _IMG_B64_RE = re.compile(
-    r"<h2>([^<]+)</h2>\s*<img\s+src=\"data:image/png;base64,([A-Za-z0-9+/=]+)\"",
+    r"<h2>([^<]+)</h2>\s*<img\s+src=['\"]data:image/png;base64,([A-Za-z0-9+/=]+)['\"]",
     re.IGNORECASE,
 )
 
@@ -448,11 +449,11 @@ def build_qc_pdf(
             cellText=table_rows,
             colLabels=col_labels,
             loc="upper center",
-            bbox=[0.01, max(0.08, 0.85 - 0.085 * (len(table_rows) + 1)), 0.98, min(0.77, 0.085 * (len(table_rows) + 1))],
-            colWidths=[0.34, 0.08, 0.14, 0.08, 0.08, 0.13, 0.15],
+            bbox=[0.01, max(0.08, 0.85 - 0.088 * (len(table_rows) + 1)), 0.98, min(0.77, 0.088 * (len(table_rows) + 1))],
+            colWidths=[0.37, 0.07, 0.13, 0.07, 0.07, 0.12, 0.17],
         )
         tbl.auto_set_font_size(False)
-        tbl.set_fontsize(8.0)
+        tbl.set_fontsize(7.1)
         for (row_i, col_i), cell in tbl.get_celld().items():
             cell.set_edgecolor("#cbd5e0")
             if row_i == 0:
@@ -491,7 +492,7 @@ def build_qc_pdf(
                         plot_title, b64_data = batch[idx_ax]
                         img = mpimg.imread(io.BytesIO(base64.b64decode(b64_data)), format="png")
                         ax_p.imshow(img)
-                        ax_p.set_title(plot_title, fontsize=9.5, color="#2d3748", pad=4)
+                        ax_p.set_title(html_lib.unescape(plot_title), fontsize=9.5, color="#2d3748", pad=4)
                 fig.tight_layout(rect=[0, 0, 1, 0.95])
                 pdf.savefig(fig)
                 plt.close(fig)
