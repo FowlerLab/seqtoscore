@@ -76,4 +76,5 @@ See [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the full copy
 - [docs/architecture.md](docs/architecture.md) — Two-stage cache model, PE Q-score consensus, barcode vs. variant aggregation, and pluggable scoring/CI architecture
 - [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) — Shared cluster directory layout, agentic manifest interview, and pre-launch confirmation gate
 - [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) — Sample-sheet `pipeline_notes` specification across assays
+- [docs/slack_notifications.md](docs/slack_notifications.md) — Posting run summaries & native QC PDFs to `#ngs_sequencing` via `SeqToScore Bot`
 - [AGENTS.md](AGENTS.md) — Guide for AI coding & research agents

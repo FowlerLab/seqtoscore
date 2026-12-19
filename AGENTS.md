@@ -30,6 +30,7 @@ seqtoscore-lite/
 │   │   ├── error_models.py              # Pluggable ErrorModel registry: replicate_t, enrich2_rml
 │   │   └── calibration.py               # Universal standard curve, guarded gain correction, classification, EV bootstrap, exclusions
 │   ├── qc.py                            # Lazy Matplotlib QC plots, summary.json, qc_report.html
+│   ├── slack.py                         # Pure-Python Slack Bot notifier + multi-page QC PDF bundler (#ngs_sequencing)
 │   ├── sge.py                           # SGE array-job generator + messy lab pooling-sheet importer
 │   └── pipeline.py                      # End-to-end orchestration (Stage 1 cache + Stage 2 scoring)
 ├── tests/
@@ -38,7 +39,8 @@ seqtoscore-lite/
     ├── usage.md                         # Input schemas, CLI reference, outputs, troubleshooting
     ├── architecture.md                  # Two-stage cache model, aggregation levels, pluggable scoring/CIs
     ├── agentic_manifest_workflow.md     # Shared cluster layout + interview & pre-launch confirmation gate
-    └── pipeline_notes_spec.md           # Sample-sheet pipeline_notes specification
+    ├── pipeline_notes_spec.md           # Sample-sheet pipeline_notes specification
+    └── slack_notifications.md           # SeqToScore Bot setup & #ngs_sequencing reporting guide
 ```
 
 ## 3. Canonical Assay Presets & Scoring Modes
@@ -80,6 +82,10 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite score manifest.csv \
 # Map-free library barcode diversity QC
 MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite barcode-qc \
   --manifest barcode_qc_manifest.csv --data-dir fastqs/ --output-dir results/bqc --cpus 4
+
+# Preview (dry-run) or send a run summary + native QC PDF to #ngs_sequencing
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite notify-slack \
+  results/expt1 results/expt2 --run-label 20261217 [--send]
 ```
 
 ## 5. Agentic Manifest Interview & Cluster Execution (UW GS SGE)
@@ -99,6 +105,9 @@ See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [
 4. **Agent drafts `<expt>/manifest.csv` and runs `probe`** on representative FASTQ pair(s) to draft `<expt>/config.yaml`.
 5. **Mandatory Pre-Launch Confirmation Gate:** Before submitting any SGE jobs or running full local scoring, the agent **MUST** show the user a concise summary table of the final analyses to be run (output paths, matched BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml`**, waiting for explicit user approval before launching.
 6. **Agent generates and submits SGE jobs** (`seqtoscore-lite sge-script` + `bash sge/submit_all.sh`), monitors with `qstat`, runs `seqtoscore-lite verify <expt>` and `seqtoscore-lite catalog <pipeline_outputs_root>`, and reports QC metrics + links to `qc/qc_report.html`.
+7. **Post-Run Slack Summary to `#ngs_sequencing` (Bot Token + QC PDF):** After `verify --strict` and `catalog` pass for a sequencing run, check whether a Slack bot token is configured (`~/.config/seqtoscore/slack_bot_token`, `$SEQTOSCORE_SLACK_BOT_TOKEN`, `$SLACK_BOT_TOKEN`, or `$SEQTOSCORE_SLACK_TOKEN_FILE`):
+   - **If configured:** Run `seqtoscore-lite notify-slack <expt1> [expt2 ...] --run-label <YYYYMMDD>` (dry-run preview; pull `provenance.json` + `scores/*/qc/{summary.json,qc_report.html}` locally first if running from a laptop since cluster compute nodes lack outbound HTTPS). Show the user the exact drafted summary and compiled QC PDF attachment, and post to `#ngs_sequencing` with `--send` **only after explicit user confirmation**.
+   - **If not configured:** Check `~/.config/seqtoscore/slack_prompted`. If that marker file does **not** exist, prompt the user **once** with concise instructions from [docs/slack_notifications.md](docs/slack_notifications.md) to set up their `SeqToScore Bot` token (`~/.config/seqtoscore/slack_bot_token`, `chmod 600`) so future runs can post summaries + QC PDFs to `#ngs_sequencing`. If the user chooses to skip, create `~/.config/seqtoscore/slack_prompted` so future runs do not prompt again.
 
 ## 6. Critical Invariants
 

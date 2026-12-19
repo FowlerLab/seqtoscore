@@ -22,6 +22,13 @@ from seqtoscore_lite.pipeline import run_pipeline, run_scoring
 from seqtoscore_lite.probe import build_probed_config, probe_fastq
 from seqtoscore_lite.provenance import build_catalog, verify_workspace
 from seqtoscore_lite.sge import import_pooling_sheet, write_sge_scripts
+from seqtoscore_lite.slack import (
+    DEFAULT_CHANNEL,
+    post_slack_report,
+    resolve_slack_channel,
+    resolve_slack_token,
+    slack_setup_instructions,
+)
 
 
 def _resolve_maps_and_standards(
@@ -456,6 +463,67 @@ def cmd_catalog(outputs_root: Path, output_dir: Path | None) -> None:
     click.echo(f"  HTML: {res['html_path']}")
     for s in res["skipped"]:
         click.echo(f"  SKIP: {s}")
+
+
+@main.command("notify-slack")
+@click.argument("workspaces", nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
+@click.option("--channel", type=str, default=None, help=f"Target Slack channel name or ID (default: {DEFAULT_CHANNEL}).")
+@click.option("--run-label", type=str, default=None, help="Short run header label (e.g. 20261217).")
+@click.option("--attach", "attachments", multiple=True, type=click.Path(exists=True, path_type=Path), help="Additional PDF/PNG file(s) to attach (repeatable).")
+@click.option("--no-qc-pdf", is_flag=True, help="Skip compiling and attaching the multi-page QC summary PDF.")
+@click.option("--qc-pdf-out", type=click.Path(path_type=Path), default=None, help="Explicit output path for the compiled QC summary PDF.")
+@click.option("--catalog-path", type=str, default=None, help="Optional catalog path/link to include in the footer.")
+@click.option("--token", type=str, default=None, help="Slack bot token (`xoxb-...`); prefer ~/.config/seqtoscore/slack_bot_token or $SEQTOSCORE_SLACK_BOT_TOKEN.")
+@click.option("--send", is_flag=True, help="Actually post to Slack (default is safe dry-run preview).")
+def cmd_notify_slack(
+    workspaces: tuple[Path, ...],
+    channel: str | None,
+    run_label: str | None,
+    attachments: tuple[Path, ...],
+    no_qc_pdf: bool,
+    qc_pdf_out: Path | None,
+    catalog_path: str | None,
+    token: str | None,
+    send: bool,
+) -> None:
+    """Preview or post a run summary + native QC PDF attachment to Slack via SeqToScore Bot."""
+    eff_channel = resolve_slack_channel(channel)
+    eff_token = resolve_slack_token(token)
+
+    if send and not eff_token:
+        click.echo(slack_setup_instructions(eff_channel), err=True)
+        raise SystemExit(2)
+
+    res = post_slack_report(
+        list(workspaces),
+        token=eff_token or "",
+        channel=eff_channel,
+        run_label=run_label,
+        extra_attachments=list(attachments),
+        include_qc_pdf=not no_qc_pdf,
+        qc_pdf_path=qc_pdf_out,
+        catalog_path=catalog_path,
+        dry_run=not send,
+    )
+
+    if res["dry_run"]:
+        click.echo(f"[DRY RUN] Target Slack channel: {res['channel']}")
+        click.echo(f"[DRY RUN] Bot token configured: {'yes' if eff_token else 'NO'}")
+        click.echo("--- MESSAGE ---")
+        click.echo(res["message"])
+        click.echo("--- ATTACHMENTS ---")
+        for a in res["attachments"] or ["(none)"]:
+            click.echo(f"  {a}")
+        if not eff_token:
+            click.echo("")
+            click.echo(slack_setup_instructions(eff_channel))
+        else:
+            click.echo("\nRe-run with `--send` to post to Slack.")
+    else:
+        click.echo(
+            f"Posted run summary to {res['channel']} ({res['channel_id']}, ts={res['ts']}) "
+            f"with {len(res['attachments'])} attachment(s)."
+        )
 
 
 if __name__ == "__main__":

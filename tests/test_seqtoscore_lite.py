@@ -1505,6 +1505,165 @@ def test_find_run_sample_sheet_retrospective_and_future_demux(tmp_path: Path):
     assert find_run_sample_sheet(d_legacy).name == "SampleSheet.csv"
 
 
+def test_slack_token_and_channel_resolution(tmp_path: Path, monkeypatch):
+    """Verify Slack bot token & channel lookup order and setup instructions."""
+    from seqtoscore_lite.slack import (
+        DEFAULT_CHANNEL,
+        resolve_slack_channel,
+        resolve_slack_token,
+        slack_setup_instructions,
+    )
+
+    monkeypatch.delenv("SEQTOSCORE_SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SEQTOSCORE_SLACK_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("SEQTOSCORE_SLACK_CHANNEL", raising=False)
+
+    cfg_dir = tmp_path / "cfg"
+    assert resolve_slack_token(config_dir=cfg_dir) is None
+    assert resolve_slack_channel(config_dir=cfg_dir) == DEFAULT_CHANNEL
+
+    cfg_dir.mkdir()
+    (cfg_dir / "slack_bot_token").write_text("xoxb-from-file\n", encoding="utf-8")
+    (cfg_dir / "slack_channel").write_text("C0123456789\n", encoding="utf-8")
+    assert resolve_slack_token(config_dir=cfg_dir) == "xoxb-from-file"
+    assert resolve_slack_channel(config_dir=cfg_dir) == "C0123456789"
+
+    monkeypatch.setenv("SEQTOSCORE_SLACK_BOT_TOKEN", "xoxb-from-env")
+    assert resolve_slack_token(config_dir=cfg_dir) == "xoxb-from-env"
+    assert resolve_slack_token("xoxb-explicit", config_dir=cfg_dir) == "xoxb-explicit"
+
+    msg = slack_setup_instructions("#ngs_sequencing")
+    assert "xoxb-" in msg
+    assert "#ngs_sequencing" in msg
+
+
+def test_slack_summary_qc_pdf_and_mocked_upload(tmp_path: Path, monkeypatch):
+    """Verify summary formatting, pure-Matplotlib QC PDF creation, and Slack v2 file upload."""
+    import base64
+    import io
+    import json
+    import urllib.request
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from seqtoscore_lite.slack import build_qc_pdf, build_run_summary_message, post_slack_report
+
+    # Build a tiny realistic experiment workspace with provenance + summary.json + qc_report.html
+    ws = tmp_path / "20261217_dfowler_EGFR_SB1_abundance_HSP90i"
+    qc_dir = ws / "scores" / "EGFR_SB1__labelseq_abundance__HSP90i" / "qc"
+    qc_dir.mkdir(parents=True)
+    (ws / "provenance.json").write_text(
+        json.dumps({
+            "experiment": {
+                "id": "20261217_dfowler_EGFR_SB1_abundance_HSP90i",
+                "owner": "dfowler",
+                "description": "EGFR SB1 HSP90i test run",
+            }
+        }),
+        encoding="utf-8",
+    )
+    (qc_dir / "summary.json").write_text(
+        json.dumps({
+            "cell": "EGFR_SB1__labelseq_abundance__HSP90i",
+            "library": "EGFR_SB1",
+            "assay": "labelseq_abundance",
+            "condition": "HSP90i",
+            "n_variants_scored": 4200,
+            "n_variants_excluded": 310,
+            "variant_categories": {"missense": 3800, "synonymous": 200, "3nt deletion": 200},
+            "variant_recovery": {"lut_overall_fraction": 0.915},
+            "replicate_correlations": {
+                "rep1_vs_rep2": {"n": 4000, "pearson_r": 0.88, "spearman_rho": 0.86},
+                "rep1_vs_rep3": {"n": 4000, "pearson_r": 0.90, "spearman_rho": 0.88},
+            },
+            "samples": [
+                {"sample_id": "s1", "total_reads": 50_000_000, "mapped_reads": 41_000_000},
+            ],
+            "standard_curve": {"applied": False},
+        }),
+        encoding="utf-8",
+    )
+
+    # Embed a real 1-panel base64 PNG into qc_report.html
+    fig, ax = plt.subplots(figsize=(3, 2))
+    ax.plot([0, 1], [0, 1])
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=72)
+    plt.close(fig)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    (qc_dir / "qc_report.html").write_text(
+        f'<html><body><h2>Replicate Scatter</h2><img src="data:image/png;base64,{b64}"/></body></html>',
+        encoding="utf-8",
+    )
+
+    # 1. Summary formatting
+    text, metas = build_run_summary_message([ws], run_label="20261217")
+    assert "20261217" in text
+    assert "dfowler" in text
+    assert "4,200" in text
+    assert "91.5%" in text
+    assert "0.890" in text
+
+    # 2. Pure-Matplotlib QC PDF creation
+    out_pdf = tmp_path / "run_qc.pdf"
+    built = build_qc_pdf([ws], out_pdf, run_label="20261217")
+    assert built == out_pdf
+    assert out_pdf.is_file() and out_pdf.stat().st_size > 1000
+    assert out_pdf.read_bytes().startswith(b"%PDF-")
+
+    # 3. Mocked Slack v2 upload + chat.postMessage
+    calls: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, body: dict | str, status: int = 200):
+            self._raw = (json.dumps(body) if isinstance(body, dict) else body).encode("utf-8")
+            self.status = status
+        def read(self):
+            return self._raw
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=30.0):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        calls.append(url)
+        if "conversations.list" in url:
+            return _FakeResp({"ok": True, "channels": [{"id": "C999999999", "name": "ngs_sequencing"}]})
+        if "chat.postMessage" in url:
+            return _FakeResp({"ok": True, "ts": "1700000000.000100"})
+        if "files.getUploadURLExternal" in url:
+            return _FakeResp({"ok": True, "upload_url": "https://files.slack.com/upload/v1/abc", "file_id": "F12345"})
+        if "files.slack.com/upload" in url:
+            return _FakeResp("OK", status=200)
+        if "files.completeUploadExternal" in url:
+            return _FakeResp({"ok": True, "files": [{"id": "F12345"}]})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    res = post_slack_report(
+        [ws],
+        token="xoxb-fake-token",
+        channel="#ngs_sequencing",
+        run_label="20261217",
+        qc_pdf_path=out_pdf,
+        dry_run=False,
+    )
+    assert res["dry_run"] is False
+    assert res["channel_id"] == "C999999999"
+    assert res["ts"] == "1700000000.000100"
+    assert len(res["attachments"]) == 1 and res["attachments"][0]["ok"] is True
+    assert any("conversations.list" in u for u in calls)
+    assert any("chat.postMessage" in u for u in calls)
+    assert any("files.getUploadURLExternal" in u for u in calls)
+    assert any("files.completeUploadExternal" in u for u in calls)
+
+
+
 
 
 
