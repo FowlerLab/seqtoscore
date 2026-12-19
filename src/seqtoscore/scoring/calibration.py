@@ -7,7 +7,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from seqtoscore_lite.config import CalibrationConfig
+from seqtoscore.config import CalibrationConfig
 
 LOG2_10 = float(np.log2(10.0))
 DEV_BINS = 12

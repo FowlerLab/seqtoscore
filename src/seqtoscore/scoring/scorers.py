@@ -9,8 +9,8 @@ from typing import Any, Protocol
 import numpy as np
 import pandas as pd
 
-from seqtoscore_lite.config import AssayConfig, FilterConfig
-from seqtoscore_lite.scoring.filters import apply_barcode_count_filters, flag_outlier_barcodes
+from seqtoscore.config import AssayConfig, FilterConfig
+from seqtoscore.scoring.filters import apply_barcode_count_filters, flag_outlier_barcodes
 
 
 @dataclass

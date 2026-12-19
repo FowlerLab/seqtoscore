@@ -302,7 +302,7 @@ def suggest_experiment_dir_name(
 
 @dataclass
 class PipelineConfig:
-    """Top-level configuration for a seqtoscore-lite run."""
+    """Top-level configuration for a seqtoscore run."""
 
     experiment: ExperimentConfig = field(default_factory=ExperimentConfig)
     identity_mode: str = "canonical_protein"  # "canonical_protein" | "raw"

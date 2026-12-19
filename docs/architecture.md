@@ -2,7 +2,7 @@
 
 ## 1. Two-Stage Immutable Cache Design
 
-`seqtoscore-lite` deliberately splits heavy FASTQ I/O from fast statistical math:
+`seqtoscore` deliberately splits heavy FASTQ I/O from fast statistical math:
 
 1. **Stage 1 (`count`) — assay-agnostic, embarrassingly parallel, immutable:**
    - Each unique FASTQ pair (or single-end FASTQ) is counted independently against the loaded barcode registry (`library_maps` + optional `standards.csv`).
@@ -55,11 +55,11 @@ Real NextSeq 2000 `2×16 bp`, `2×18 bp`, and `2×25 bp` barcode runs frequently
 
 ## 4. Map-Free Library Barcode Diversity QC (`barcode_qc.py`)
 
-For pre-PacBio libraries with no barcode-variant map, `seqtoscore-lite barcode-qc` reuses the exact vectorized PE Q-score consensus extractor, applies 1-bp Hamming directional error-cloud collapse (`c_parent ≥ 2·c_child − 1`), and reports unique real barcodes, Chao1 richness, Good-Turing coverage, uniformity (P90/P10, Gini), analytical rarefaction curves, and a standard `provenance.json` so `LibraryBuild` runs appear in the central experiment catalog.
+For pre-PacBio libraries with no barcode-variant map, `seqtoscore barcode-qc` reuses the exact vectorized PE Q-score consensus extractor, applies 1-bp Hamming directional error-cloud collapse (`c_parent ≥ 2·c_child − 1`), and reports unique real barcodes, Chao1 richness, Good-Turing coverage, uniformity (P90/P10, Gini), analytical rarefaction curves, and a standard `provenance.json` so `LibraryBuild` runs appear in the central experiment catalog.
 
 ## 5. Provenance, Traceability & Multi-User NFS-Safe Catalog (`provenance.py`)
 
 At 100+ experiments sharing libraries and flowcells, every run must stay traceable to `raw_data/` without introducing a fragile shared database server over NFS:
-- **Per-experiment source of truth (`<workspace>/provenance.json`):** Written atomically at the end of every `run`, `score`, and `barcode-qc`. Records experiment metadata (`id`, `owner`, `status`, `description`, `tags`), `seqtoscore-lite` version + git SHA, resolved absolute paths + sizes + mtimes + SHA-256 digests of every FASTQ, BC LUT, `standards.csv`, manifest, and config, plus per-cell scored counts and QC summaries.
-- **Verification (`seqtoscore-lite verify`):** Audits every input path and scored output recorded in `provenance.json`, flagging missing files, modified inputs (size/mtime drift), or inputs outside expected `raw_data/` roots.
-- **Multi-user NFS-safe catalog (`seqtoscore-lite catalog <pipeline_outputs_root>`):** Reads every `**/provenance.json` read-only and rebuilds `experiments.tsv` + searchable `experiments.html` atomically via user+PID-scoped `.tmp.<user>.<pid>` (`0o664`) + `os.replace()`. Zero SQLite/file-locking contention across concurrent SGE jobs or multiple users (requires `chmod g+ws` on `pipeline_outputs/`).
+- **Per-experiment source of truth (`<workspace>/provenance.json`):** Written atomically at the end of every `run`, `score`, and `barcode-qc`. Records experiment metadata (`id`, `owner`, `status`, `description`, `tags`), `seqtoscore` version + git SHA, resolved absolute paths + sizes + mtimes + SHA-256 digests of every FASTQ, BC LUT, `standards.csv`, manifest, and config, plus per-cell scored counts and QC summaries.
+- **Verification (`seqtoscore verify`):** Audits every input path and scored output recorded in `provenance.json`, flagging missing files, modified inputs (size/mtime drift), or inputs outside expected `raw_data/` roots.
+- **Multi-user NFS-safe catalog (`seqtoscore catalog <pipeline_outputs_root>`):** Reads every `**/provenance.json` read-only and rebuilds `experiments.tsv` + searchable `experiments.html` atomically via user+PID-scoped `.tmp.<user>.<pid>` (`0o664`) + `os.replace()`. Zero SQLite/file-locking contention across concurrent SGE jobs or multiple users (requires `chmod g+ws` on `pipeline_outputs/`).

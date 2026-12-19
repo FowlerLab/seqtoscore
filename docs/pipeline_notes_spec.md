@@ -1,6 +1,6 @@
 # Wet-Lab Sample Naming & `pipeline_notes` Specification
 
-This guide is the **cheat sheet for wet-lab staff** filling out Illumina (and PacBio) sequencing sample sheets. Following these lightweight conventions lets downstream pipelines (`seqtoscore-lite`, `subassembly_lite`) and AI agents build accurate experiment manifests automatically—with zero manual manifest editing.
+This guide is the **cheat sheet for wet-lab staff** filling out Illumina (and PacBio) sequencing sample sheets. Following these lightweight conventions lets downstream pipelines (`seqtoscore`, `subassembly_lite`) and AI agents build accurate experiment manifests automatically—with zero manual manifest editing.
 
 ---
 
@@ -15,7 +15,7 @@ This guide is the **cheat sheet for wet-lab staff** filling out Illumina (and Pa
 ### Rule 2: Encoding Resequencing (`_reseq_<YYYYMMDD>`) vs. Repeats
 - **Deeper re-sequencing of the exact same tubes** (`merge_mode=sum` — raw reads summed with the earlier run before count filtering):
   - Append **`_reseq_<YYYYMMDD>`** to `Sample_ID` (e.g., `RET_SB2_DMSO_Flag_1_reseq_20261125`) **and/or** include `reseq_of=20261125` in `pipeline_notes`.
-  - Both `Sample_ID` (`_reseq_<DATE>`) and `pipeline_notes` (`reseq_of=<DATE>`) are recognized automatically by `seqtoscore-lite import-sheet` and the agentic manifest builder.
+  - Both `Sample_ID` (`_reseq_<DATE>`) and `pipeline_notes` (`reseq_of=<DATE>`) are recognized automatically by `seqtoscore import-sheet` and the agentic manifest builder.
 - **Independent biological repeat** (`merge_mode=separate_rep` — scored as an additional replicate):
   - Use a new replicate number (e.g., `_4`), append **`_repeat_<YYYYMMDD>`** to `Sample_ID`, or write `repeat_of=20261125` in `pipeline_notes`.
 
@@ -41,7 +41,7 @@ Add a single **`pipeline_notes`** column to the sample sheet (`bcl2fastq` v2.20 
 
 | Key | Required? | Examples / Allowed Values | Notes |
 | :--- | :---: | :--- | :--- |
-| `pipeline` | yes | `labelseq` | Identifies row for `seqtoscore-lite`. |
+| `pipeline` | yes | `labelseq` | Identifies row for `seqtoscore`. |
 | `library` | yes | `RET_SB1`, `ARAF_nterm`, `EGFR_SB1+EGFR_SB2` | Matches the PacBio BC LUT library name (use `+` for pooled sub-libraries in one FASTQ). |
 | `assay` | yes | `labelseq_abundance`, `labelseq_activity`, `labelseq_interaction`, or custom | Determines default channel pair (`Flag/HT`, `pEM1/E40`, `Strep/Flag`). |
 | `condition` | recommended | `No_treatment`, `DMSO`, `HSP90i`, `SerumStarve`, `CIAR`, `LZTR1ko`, `untreated` | Defaults to `No_treatment` if omitted. |
@@ -64,7 +64,7 @@ pipeline=labelseq; library=EGFR_SB1+EGFR_SB2; assay=labelseq_activity; condition
 
 | Key | Examples | Notes |
 | :--- | :--- | :--- |
-| `pipeline` | `sortseq` (aliases: `vampseq`, `visseq`, `facs`) | Routes to `seqtoscore-lite` `sortseq` (`weighted_bin`) analysis. |
+| `pipeline` | `sortseq` (aliases: `vampseq`, `visseq`, `facs`) | Routes to `seqtoscore` `sortseq` (`weighted_bin`) analysis. |
 | `library` | `F8_MAVE2`, `F9_Tile1` | Library or tile identifier. |
 | `assay` | `sortseq` | Canonical preset name (`weighted_bin` scorer). |
 | `condition` | `anti-A2`, `anti-C1`, `abundance` | Antibody / reporter stain or sort condition. |
@@ -83,7 +83,7 @@ pipeline=sortseq; library=F8_MAVE2; assay=sortseq; condition=anti-A2; bin=Q1; re
 
 | Key | Examples | Notes |
 | :--- | :--- | :--- |
-| `pipeline` | `growth` (aliases: `selection`, `gdna`) | Routes to `seqtoscore-lite` `growth` (`enrich2` auto-dispatch: 2-point ratio or ≥3-point WLS). |
+| `pipeline` | `growth` (aliases: `selection`, `gdna`) | Routes to `seqtoscore` `growth` (`enrich2` auto-dispatch: 2-point ratio or ≥3-point WLS). |
 | `library` | `RET_SB2`, `Grin2A` | Library identifier. |
 | `condition` | `DMSO`, `0728Blocker`, `NOBlocker` | Drug / selection arm. |
 | `timepoint` | `TP1`, `TP2`, `TP3`, `TP4`, `day0`, `day14` | Timepoint / generation. |

@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "seqtoscore-lite"
+name = "seqtoscore"
 version = "0.2.0"
 description = "Fast, cross-platform, modular barcode counting and variant scoring pipeline for LABEL-seq, sort-seq (VAMP-seq/MultiSTEP), growth/selection (Enrich2), and library barcode QC"
 readme = "README.md"
@@ -25,10 +25,10 @@ dev = [
 ]
 
 [project.scripts]
-seqtoscore-lite = "seqtoscore_lite.cli:main"
+seqtoscore = "seqtoscore.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/seqtoscore_lite"]
+packages = ["src/seqtoscore"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

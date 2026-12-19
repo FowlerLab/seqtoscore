@@ -1,6 +1,6 @@
 # Slack Run Summaries (`#ngs_sequencing`)
 
-`seqtoscore-lite notify-slack` compiles a concise per-run summary (scored variants, LUT recovery, replicate Pearson *r*, mapping rates, and QC warnings) plus a **native Slack-previewable multi-page QC PDF** (built directly from each cell's `qc/qc_report.html` plots using pure Matplotlib — no headless browser needed) and posts them to `#ngs_sequencing` using a dedicated lab **Slack Bot Token** (`xoxb-...`).
+`seqtoscore notify-slack` compiles a concise per-run summary (scored variants, LUT recovery, replicate Pearson *r*, mapping rates, and QC warnings) plus a **native Slack-previewable multi-page QC PDF** (built directly from each cell's `qc/qc_report.html` plots using pure Matplotlib — no headless browser needed) and posts them to `#ngs_sequencing` using a dedicated lab **Slack Bot Token** (`xoxb-...`).
 
 ---
 
@@ -54,7 +54,7 @@ Environment variable alternatives (useful for CI or shared scripts):
 
 ```bash
 # Preview the exact message and compile the combined multi-page QC PDF
-MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite notify-slack \
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore notify-slack \
   /path/to/20261217_dfowler_EGFR_SB1_abundance_HSP90i \
   /path/to/20261217_dfowler_RET_SB2_abundance_DMSO \
   /path/to/20261217_dfowler_F8_MAVE2_sortseq_antiA2-antiC1 \
@@ -62,7 +62,7 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite notify-slack \
   --catalog-path /net/fowler/vol1/shared/pipeline_outputs/experiments.html
 
 # Post to #ngs_sequencing after confirming the preview
-MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite notify-slack \
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore notify-slack \
   /path/to/20261217_dfowler_EGFR_SB1_abundance_HSP90i \
   /path/to/20261217_dfowler_RET_SB2_abundance_DMSO \
   /path/to/20261217_dfowler_F8_MAVE2_sortseq_antiA2-antiC1 \
@@ -78,4 +78,4 @@ Additional flags:
 
 ### Opting Out of Agent Prompts
 
-When running `seqtoscore-lite` via an AI agent (per `AGENTS.md`), if no Slack bot token is configured, the agent will prompt you **once** with these setup instructions. If you decline, it touches `~/.config/seqtoscore/slack_prompted` so future runs will not ask again. Delete that file anytime if you later decide to enable notifications.
+When running `seqtoscore` via an AI agent (per `AGENTS.md`), if no Slack bot token is configured, the agent will prompt you **once** with these setup instructions. If you decline, it touches `~/.config/seqtoscore/slack_prompted` so future runs will not ask again. Delete that file anytime if you later decide to enable notifications.

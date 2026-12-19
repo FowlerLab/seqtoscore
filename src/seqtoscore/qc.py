@@ -618,7 +618,7 @@ def generate_cell_qc(
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>seqtoscore-lite QC — {html.escape(cell_name)}</title>
+<title>seqtoscore QC — {html.escape(cell_name)}</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
          max-width: 1080px; margin: 24px auto; padding: 0 20px; color: #1a202c; line-height: 1.5; }}
@@ -634,7 +634,7 @@ def generate_cell_qc(
 </style>
 </head>
 <body>
-  <h1>seqtoscore-lite QC Report: {html.escape(cell_name)}</h1>
+  <h1>seqtoscore QC Report: {html.escape(cell_name)}</h1>
   <div class="cards">
     <div class="card"><div class="k">Scored Variants</div><div class="v">{len(variant_df):,}</div></div>
     <div class="card"><div class="k">LUT Recovery</div><div class="v">{lut_pct_str}</div></div>

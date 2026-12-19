@@ -1,4 +1,4 @@
-"""Comprehensive unit and end-to-end synthetic tests for seqtoscore-lite."""
+"""Comprehensive unit and end-to-end synthetic tests for seqtoscore."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 from isal import igzip
 
-from seqtoscore_lite.config import (
+from seqtoscore.config import (
     CalibrationConfig,
     ExtractConfig,
     FilterConfig,
@@ -20,14 +20,14 @@ from seqtoscore_lite.config import (
     load_manifest,
     save_config,
 )
-from seqtoscore_lite.count import count_sample
-from seqtoscore_lite.extract import ExtractionStats, extract_barcodes_chunk, rescue_1mm
-from seqtoscore_lite.identity import canonicalize_variant
-from seqtoscore_lite.maps import load_registry, revcomp
-from seqtoscore_lite.pipeline import run_pipeline
-from seqtoscore_lite.probe import probe_fastq
-from seqtoscore_lite.scoring.calibration import apply_gain_correction
-from seqtoscore_lite.sge import import_pooling_sheet, write_sge_scripts
+from seqtoscore.count import count_sample
+from seqtoscore.extract import ExtractionStats, extract_barcodes_chunk, rescue_1mm
+from seqtoscore.identity import canonicalize_variant
+from seqtoscore.maps import load_registry, revcomp
+from seqtoscore.pipeline import run_pipeline
+from seqtoscore.probe import probe_fastq
+from seqtoscore.scoring.calibration import apply_gain_correction
+from seqtoscore.sge import import_pooling_sheet, write_sge_scripts
 
 
 def _write_fq_gz(path: Path, records: list[tuple[str, str, str]]) -> None:
@@ -505,8 +505,8 @@ def test_import_pooling_sheet_and_sge_scripts(tmp_path: Path):
 
 
 def test_weighted_bin_vampseq_scorer():
-    from seqtoscore_lite.config import AssayConfig, FilterConfig
-    from seqtoscore_lite.scoring.scorers import get_scorer
+    from seqtoscore.config import AssayConfig, FilterConfig
+    from seqtoscore.scoring.scorers import get_scorer
 
     # 3 variants (WT, missense, nonsense) x 3 barcodes each x 2 replicates x 4 bins (Q1..Q4)
     # Note: nonsense has 0 reads in Q3/Q4 -> must NOT be dropped!
@@ -592,9 +592,9 @@ def test_weighted_bin_vampseq_scorer():
 
 
 def test_enrich2_ratio_and_rml_meta_analysis():
-    from seqtoscore_lite.config import AssayConfig, FilterConfig
-    from seqtoscore_lite.scoring.error_models import get_error_model
-    from seqtoscore_lite.scoring.scorers import get_scorer
+    from seqtoscore.config import AssayConfig, FilterConfig
+    from seqtoscore.scoring.error_models import get_error_model
+    from seqtoscore.scoring.scorers import get_scorer
 
     # Exact hand-verifiable counts: WT=100->100, GOF=100->400, LOF_dropout=100->0
     rows = []
@@ -663,7 +663,7 @@ def test_enrich2_ratio_and_rml_meta_analysis():
 
 
 def test_enrich2_wls_regression():
-    from seqtoscore_lite.scoring.scorers import vectorized_enrich2_wls
+    from seqtoscore.scoring.scorers import vectorized_enrich2_wls
 
     # Exact synthetic exponential growth across 4 timepoints [0, 1, 2, 4]
     tps = np.array([0.0, 1.0, 2.0, 4.0])
@@ -700,9 +700,9 @@ def test_enrich2_wls_regression():
 
 
 def test_count_only_and_mixed_orientation_shared_control(tmp_path: Path):
-    from seqtoscore_lite.config import AssayConfig, ExtractConfig, FilterConfig, PipelineConfig, load_manifest
-    from seqtoscore_lite.maps import load_registry, revcomp
-    from seqtoscore_lite.pipeline import run_pipeline
+    from seqtoscore.config import AssayConfig, ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore.maps import load_registry, revcomp
+    from seqtoscore.pipeline import run_pipeline
 
     # Build a small 16-bp barcode map
     bcs = [
@@ -778,8 +778,8 @@ def test_count_only_and_mixed_orientation_shared_control(tmp_path: Path):
 
 
 def test_barcode_qc_mapfree_error_collapse(tmp_path: Path):
-    from seqtoscore_lite.barcode_qc import collapse_1mm_directional, run_barcode_qc_batch
-    from seqtoscore_lite.maps import revcomp
+    from seqtoscore.barcode_qc import collapse_1mm_directional, run_barcode_qc_batch
+    from seqtoscore.maps import revcomp
 
     # 3 real 16-bp barcodes + 1-bp error clouds around them
     real_bcs = [
@@ -818,8 +818,8 @@ def test_barcode_qc_mapfree_error_collapse(tmp_path: Path):
 
 def test_missing_replicate_channel_handled_cleanly():
     """Ensure a replicate missing one channel (tot_raw == 0) does not crash Option-B freq."""
-    from seqtoscore_lite.config import AssayConfig, FilterConfig
-    from seqtoscore_lite.scoring.scorers import get_scorer
+    from seqtoscore.config import AssayConfig, FilterConfig
+    from seqtoscore.scoring.scorers import get_scorer
 
     rows = []
     for var, cat, f_val in [("WT", "WT", 100), ("A10V", "missense", 50)]:
@@ -855,9 +855,9 @@ def test_missing_replicate_channel_handled_cleanly():
 
 def test_sortseq_universal_standards_and_gain_guard(tmp_path: Path):
     """Verify standards.csv calibrates sortseq/VAMP-seq (linear fit) and gain_correction skips."""
-    from seqtoscore_lite.config import CalibrationConfig, ExtractConfig, FilterConfig, PipelineConfig, load_manifest
-    from seqtoscore_lite.maps import load_registry, revcomp
-    from seqtoscore_lite.pipeline import run_pipeline
+    from seqtoscore.config import CalibrationConfig, ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore.maps import load_registry, revcomp
+    from seqtoscore.pipeline import run_pipeline
 
     bcs = [
         ("ACGTACGTACGTACGT", "WT"),
@@ -940,9 +940,9 @@ def test_sortseq_universal_standards_and_gain_guard(tmp_path: Path):
 
 def test_growth_auto_dispatch_2tp_and_3tp(tmp_path: Path):
     """Verify `assay=growth` auto-dispatches 2 channels -> enrich2_ratio and >=3 -> enrich2_wls."""
-    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
-    from seqtoscore_lite.maps import load_registry
-    from seqtoscore_lite.pipeline import run_pipeline
+    from seqtoscore.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore.maps import load_registry
+    from seqtoscore.pipeline import run_pipeline
 
     bcs = [("ACGTACGTACGTACGT", "WT"), ("GGGGCCCCAAAATTTT", "M918T"), ("CGTACGTACGTACGTA", "W50*")]
     map_csv = tmp_path / "g.csv"
@@ -1017,9 +1017,9 @@ def test_softfilter_vs_unresolved_collisions_and_stage2_toggle(tmp_path: Path):
     """Verify softfilter-resolved `collision='collision'` unique barcodes are kept by default,
     can be dropped via `drop_softfilter_collisions=True` in Stage 2 without recounting,
     and true duplicate barcodes (>1 variant in the map) are ALWAYS dropped."""
-    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
-    from seqtoscore_lite.maps import load_registry
-    from seqtoscore_lite.pipeline import run_pipeline, run_scoring
+    from seqtoscore.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore.maps import load_registry
+    from seqtoscore.pipeline import run_pipeline, run_scoring
 
     # subassembly-lite softfilter-style LUT:
     # - BC_WT1: clean WT
@@ -1115,9 +1115,9 @@ def test_softfilter_vs_unresolved_collisions_and_stage2_toggle(tmp_path: Path):
 def test_incomplete_replicate_dropped_with_warning(tmp_path: Path):
     """Verify structurally incomplete replicates (e.g. Flag_3 without Halo_3) are dropped
     before scoring with a warning and do not dilute mean_quant_barcodes."""
-    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
-    from seqtoscore_lite.maps import load_registry
-    from seqtoscore_lite.pipeline import run_pipeline
+    from seqtoscore.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore.maps import load_registry
+    from seqtoscore.pipeline import run_pipeline
 
     bcs = _rand_bcs(10, length=16, seed=101)
     map_rows = [(bcs[i], "WT") for i in range(5)] + [(bcs[5 + i], "A10V") for i in range(5)]
@@ -1182,9 +1182,9 @@ def test_incomplete_replicate_dropped_with_warning(tmp_path: Path):
 def test_partial_replicate_dropout_and_min_reps_filter(tmp_path: Path):
     """Verify partial-replicate dropout: 2-of-3 stays scored with widened CI, while 1-of-3
     (even when clearing min_mean_barcodes) is excluded by default `min_reps=2`."""
-    from seqtoscore_lite.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
-    from seqtoscore_lite.maps import load_registry
-    from seqtoscore_lite.pipeline import run_pipeline, run_scoring
+    from seqtoscore.config import ExtractConfig, FilterConfig, PipelineConfig, load_manifest
+    from seqtoscore.maps import load_registry
+    from seqtoscore.pipeline import run_pipeline, run_scoring
 
     bcs = _rand_bcs(12, length=16, seed=202)
     # WT: 3 BCs in all 3 reps; A10V: 3 BCs in reps 1 & 2 (drops out in rep 3);
@@ -1268,8 +1268,8 @@ def test_partial_replicate_dropout_and_min_reps_filter(tmp_path: Path):
 def test_provenance_verify_and_multiuser_catalog(tmp_path: Path):
     """Verify ExperimentConfig naming, automatic provenance.json, raw_data verify,
     and NFS-safe multi-user experiments.tsv + searchable experiments.html catalog."""
-    from seqtoscore_lite.barcode_qc import run_barcode_qc_batch
-    from seqtoscore_lite.config import (
+    from seqtoscore.barcode_qc import run_barcode_qc_batch
+    from seqtoscore.config import (
         ExperimentConfig,
         ExtractConfig,
         FilterConfig,
@@ -1277,9 +1277,9 @@ def test_provenance_verify_and_multiuser_catalog(tmp_path: Path):
         load_manifest,
         suggest_experiment_dir_name,
     )
-    from seqtoscore_lite.maps import load_registry
-    from seqtoscore_lite.pipeline import run_pipeline
-    from seqtoscore_lite.provenance import build_catalog, verify_workspace
+    from seqtoscore.maps import load_registry
+    from seqtoscore.pipeline import run_pipeline
+    from seqtoscore.provenance import build_catalog, verify_workspace
 
     assert (
         suggest_experiment_dir_name("20261118", "sbg", "RET_SB1", "abundance", "HSP90i")
@@ -1398,7 +1398,7 @@ def test_provenance_verify_and_multiuser_catalog(tmp_path: Path):
 def test_f8_aa_construct_standards_and_std_suffix_disambiguation(tmp_path: Path):
     """Verify F8-style standards CSV (`aa_construct` column) appends `_std` to all spike-in
     standards (unless already suffixed) so none merge with endogenous library variants."""
-    from seqtoscore_lite.maps import load_standards
+    from seqtoscore.maps import load_standards
 
     std_csv = tmp_path / "20261217_F8_standards.csv"
     std_csv.write_text(
@@ -1424,7 +1424,7 @@ def test_f8_aa_construct_standards_and_std_suffix_disambiguation(tmp_path: Path)
 def test_import_sheet_pipeline_notes_and_reseq_tag(tmp_path: Path):
     """Verify `import_pooling_sheet` parses `_reseq_<DATE>` / `_repeat_<DATE>` tags in Sample_ID
     without corrupting replicate numbers, and honors `pipeline_notes` overrides."""
-    from seqtoscore_lite.sge import import_pooling_sheet
+    from seqtoscore.sge import import_pooling_sheet
 
     sheet = tmp_path / "12172026_p4_50.csv"
     sheet.write_text(
@@ -1464,7 +1464,7 @@ def test_find_run_sample_sheet_retrospective_and_future_demux(tmp_path: Path):
       - Future bcl-convert demux (SampleSheet.csv with pipeline_notes -> preferred)
       - Retrospective runs (bare SampleSheet.csv + archived gsheet_sample_sheet_*.csv -> prefers gsheet)
       - Legacy runs (bare SampleSheet.csv only -> falls back cleanly)."""
-    from seqtoscore_lite.sge import find_run_sample_sheet, import_pooling_sheet
+    from seqtoscore.sge import find_run_sample_sheet, import_pooling_sheet
 
     # 1. Future demux: SampleSheet.csv already has pipeline_notes
     d_future = tmp_path / "20261222_future"
@@ -1510,7 +1510,7 @@ def test_find_run_sample_sheet_retrospective_and_future_demux(tmp_path: Path):
 
 def test_slack_token_and_channel_resolution(tmp_path: Path, monkeypatch):
     """Verify Slack bot token & channel lookup order and setup instructions."""
-    from seqtoscore_lite.slack import (
+    from seqtoscore.slack import (
         DEFAULT_CHANNEL,
         resolve_slack_channel,
         resolve_slack_token,
@@ -1552,7 +1552,7 @@ def test_slack_summary_qc_pdf_and_mocked_upload(tmp_path: Path, monkeypatch):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from seqtoscore_lite.slack import build_qc_pdf, build_run_summary_message, post_slack_report
+    from seqtoscore.slack import build_qc_pdf, build_run_summary_message, post_slack_report
 
     # Build a tiny realistic experiment workspace with provenance + summary.json + qc_report.html
     ws = tmp_path / "20261217_dfowler_EGFR_SB1_abundance_HSP90i"

@@ -27,7 +27,7 @@ araf_nterm,labelseq_activity,No_treatment,1,E40,run1,araf_E40_1_R1.fastq.gz,araf
 
 To draft a `manifest.csv` from a lab NextSeq Google Sheet export:
 ```bash
-uv run seqtoscore-lite import-sheet 20261118_samplesheet.csv \
+uv run seqtoscore import-sheet 20261118_samplesheet.csv \
   --fastq-dir /path/to/demuxed_fastqs \
   --filter RET \
   --library ret_sb2 \
@@ -42,7 +42,7 @@ Accepts one or more maps (`--map libA=pathA.csv.gz --map libB=pathB.csv.gz`):
 
 **Collision handling:**
 - **True unresolved collisions** (a barcode mapping to >1 distinct variant in the same map, shared across pooled libraries, or colliding with `standards.csv`) are always dropped (`filters.drop_collisions: true`).
-- **Pre-resolved softfilter provenance tags** (`collision="collision"` on unique-barcode rows in `*_softfilter.csv.gz`, where `subassembly_lite`/`pacybara` already kept the `>66.6%` dominant cluster) are **kept by default** (`filters.drop_softfilter_collisions: false`). To drop them without re-running Stage 1 counting, set `filters.drop_softfilter_collisions: true` and re-run `seqtoscore-lite score` (or pass `clusters_transl_filtered.csv.gz`).
+- **Pre-resolved softfilter provenance tags** (`collision="collision"` on unique-barcode rows in `*_softfilter.csv.gz`, where `subassembly_lite`/`pacybara` already kept the `>66.6%` dominant cluster) are **kept by default** (`filters.drop_softfilter_collisions: false`). To drop them without re-running Stage 1 counting, set `filters.drop_softfilter_collisions: true` and re-run `seqtoscore score` (or pass `clusters_transl_filtered.csv.gz`).
 
 **Canonical variant identity (`identity_mode: canonical_protein`):**
 - Single-codon substitutions, synonymous variants (`A201A`, kept distinct per position from `WT`), 3-nt deletions (including equivalent mid-codon `X_n_Y|Z_{n+1}-` calls), nonsense (`X_n*`), and frameshifts (`X_n_fs`) are normalized to canonical protein identities + `hgvs_p`.
@@ -68,7 +68,7 @@ CGATCGATCGATCGA,empty_vector_std,negative_control,,,
 ## 2. Output Files
 
 Inside `<workspace>/`:
-- `provenance.json` — complete machine-readable traceability record linking the experiment (`id`, `owner`, `status`, `description`, `seqtoscore-lite` version/commit) back to every resolved `raw_data/` FASTQ, PacBio BC LUT, and `standards.csv` (with file sizes, mtimes, and digests) plus scored cell summaries.
+- `provenance.json` — complete machine-readable traceability record linking the experiment (`id`, `owner`, `status`, `description`, `seqtoscore` version/commit) back to every resolved `raw_data/` FASTQ, PacBio BC LUT, and `standards.csv` (with file sizes, mtimes, and digests) plus scored cell summaries.
 - `counts/<sample_id>.counts.tsv.gz` + `<sample_id>.qc.json` — immutable Stage 1 barcode count cache.
 - `scores/<library>__<assay>__<condition>/`:
   - `variant_scores.tsv` — main variant effect table:
@@ -101,11 +101,11 @@ data_dir: /net/fowler/vol1/shared/raw_data/illumina/261118
 Verify traceability back to `raw_data/` and rebuild the central multi-user catalog (`experiments.tsv` + searchable `experiments.html`):
 ```bash
 # Audit every raw_data input & scored output in an experiment
-uv run seqtoscore-lite verify /shared/pipeline_outputs/LABELSEQ/20261118_sbg_RET_SB1_abundance_HSP90i \
+uv run seqtoscore verify /shared/pipeline_outputs/LABELSEQ/20261118_sbg_RET_SB1_abundance_HSP90i \
   --raw-data-root /shared/raw_data --raw-data-root /shared/reference_data
 
 # Rebuild central catalog across all users' experiments (NFS-safe atomic swap)
-uv run seqtoscore-lite catalog /shared/pipeline_outputs
+uv run seqtoscore catalog /shared/pipeline_outputs
 
 # Or auto-refresh the catalog on every run/score via --catalog-root or env var:
 export SEQTOSCORE_OUTPUTS_ROOT=/shared/pipeline_outputs

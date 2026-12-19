@@ -8,9 +8,9 @@ from typing import Any
 
 import numpy as np
 
-from seqtoscore_lite.config import ExtractConfig, PipelineConfig
-from seqtoscore_lite.extract import iter_fastq_chunks, merge_pair_overlap, revcomp_bytes
-from seqtoscore_lite.maps import BarcodeRegistry
+from seqtoscore.config import ExtractConfig, PipelineConfig
+from seqtoscore.extract import iter_fastq_chunks, merge_pair_overlap, revcomp_bytes
+from seqtoscore.maps import BarcodeRegistry
 
 
 def _consensus_flank(seqs: list[bytes], min_freq: float = 0.85) -> str | None:

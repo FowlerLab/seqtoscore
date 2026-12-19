@@ -7,15 +7,15 @@ import re
 import sys
 from pathlib import Path
 
-from seqtoscore_lite.config import SampleEntry, sanitize_key
+from seqtoscore.config import SampleEntry, sanitize_key
 
 
 def _default_cli_cmd() -> str:
-    """Resolve the active venv's seqtoscore-lite binary if present, else `uv run seqtoscore-lite`."""
-    cand = Path(sys.executable).resolve().parent / "seqtoscore-lite"
+    """Resolve the active venv's seqtoscore binary if present, else `uv run seqtoscore`."""
+    cand = Path(sys.executable).resolve().parent / "seqtoscore"
     if cand.exists():
         return str(cand)
-    return "uv run seqtoscore-lite"
+    return "uv run seqtoscore"
 
 
 def write_sge_scripts(

@@ -1,4 +1,4 @@
-"""Click CLI entrypoint for seqtoscore-lite."""
+"""Click CLI entrypoint for seqtoscore."""
 
 from __future__ import annotations
 
@@ -8,21 +8,21 @@ from pathlib import Path
 
 import click
 
-from seqtoscore_lite import __version__
-from seqtoscore_lite.barcode_qc import run_barcode_qc_batch
-from seqtoscore_lite.config import (
+from seqtoscore import __version__
+from seqtoscore.barcode_qc import run_barcode_qc_batch
+from seqtoscore.config import (
     PipelineConfig,
     load_config,
     load_manifest,
     save_config,
 )
-from seqtoscore_lite.count import count_all_samples
-from seqtoscore_lite.maps import load_registry, parse_map_arg
-from seqtoscore_lite.pipeline import run_pipeline, run_scoring
-from seqtoscore_lite.probe import build_probed_config, probe_fastq
-from seqtoscore_lite.provenance import build_catalog, verify_workspace
-from seqtoscore_lite.sge import import_pooling_sheet, write_sge_scripts
-from seqtoscore_lite.slack import (
+from seqtoscore.count import count_all_samples
+from seqtoscore.maps import load_registry, parse_map_arg
+from seqtoscore.pipeline import run_pipeline, run_scoring
+from seqtoscore.probe import build_probed_config, probe_fastq
+from seqtoscore.provenance import build_catalog, verify_workspace
+from seqtoscore.sge import import_pooling_sheet, write_sge_scripts
+from seqtoscore.slack import (
     DEFAULT_CHANNEL,
     post_slack_report,
     resolve_slack_channel,
@@ -52,7 +52,7 @@ def _resolve_maps_and_standards(
 @click.group()
 @click.version_option(version=__version__)
 def main() -> None:
-    """seqtoscore-lite: Fast, modular barcode counting & variant scoring for MAVE assays."""
+    """seqtoscore: Fast, modular barcode counting & variant scoring for MAVE assays."""
 
 
 @main.command("probe")
@@ -294,7 +294,7 @@ def cmd_import_sheet(
 @click.option("--h-rt-score", default="01:00:00", show_default=True)
 @click.option("--job-prefix", default="s2s", show_default=True)
 @click.option("--project", type=str, default=None, help="Optional SGE project flag (`#$ -P <project>`, e.g. shendure_bbi).")
-@click.option("--bin", "cli_bin", type=str, default=None, help="Explicit path to seqtoscore-lite executable for SGE compute nodes.")
+@click.option("--bin", "cli_bin", type=str, default=None, help="Explicit path to seqtoscore executable for SGE compute nodes.")
 def cmd_sge_script(
     manifest: Path,
     map_args: tuple[str, ...],

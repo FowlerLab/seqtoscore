@@ -1,4 +1,4 @@
-# seqtoscore-lite
+# seqtoscore
 
 Fast, cross-platform, modular barcode counting and variant scoring pipeline for **LABEL-seq**, **FACS sort-seq (VAMP-seq / MultiSTEP)**, **growth & selection assays (Enrich2)**, and **map-free library barcode diversity QC** — built as the downstream sibling of [`FowlerLab/subassembly_lite`](https://github.com/FowlerLab/subassembly_lite).
 
@@ -29,27 +29,27 @@ Fast, cross-platform, modular barcode counting and variant scoring pipeline for 
 uv sync --extra dev
 
 # 1. Probe one FASTQ pair against PacBio BC LUT(s) (+ optional standards.csv)
-uv run seqtoscore-lite probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
+uv run seqtoscore probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
   --map mylib=clusters_transl_softfilter.csv.gz \
   --standards standards.csv \
   --write-config config.yaml
 
 # 2. Run Stage 1 (cached counting) + Stage 2 (scoring & QC) end-to-end
-uv run seqtoscore-lite run manifest.csv --config config.yaml --workspace results/my_expt --cpus 6
+uv run seqtoscore run manifest.csv --config config.yaml --workspace results/my_expt --cpus 6
 
 # 3. Re-score instantly from cached counts after tweaking config.yaml or adding standards.csv
-uv run seqtoscore-lite score manifest.csv --config config.yaml --workspace results/my_expt
+uv run seqtoscore score manifest.csv --config config.yaml --workspace results/my_expt
 
 # 4. Map-free library barcode diversity QC (pre-PacBio)
-uv run seqtoscore-lite barcode-qc --manifest barcode_qc_manifest.csv \
+uv run seqtoscore barcode-qc --manifest barcode_qc_manifest.csv \
   --data-dir /path/to/fastqs --output-dir results/barcode_qc --cpus 4
 
 # 5. Verify raw_data traceability & rebuild central multi-user experiment catalog
-uv run seqtoscore-lite verify results/20261118_sbg_RET_SB1_abundance_HSP90i
-uv run seqtoscore-lite catalog /shared/pipeline_outputs
+uv run seqtoscore verify results/20261118_sbg_RET_SB1_abundance_HSP90i
+uv run seqtoscore catalog /shared/pipeline_outputs
 
 # 6. Generate SGE array-job (count) + hold_jid (score) cluster scripts
-uv run seqtoscore-lite sge-script manifest.csv --config config.yaml \
+uv run seqtoscore sge-script manifest.csv --config config.yaml \
   --map mylib=clusters_transl_softfilter.csv.gz \
   --workspace /shared/pipeline_outputs/LABELSEQ/20261118_sbg_my_expt \
   --output-dir /shared/pipeline_outputs/LABELSEQ/20261118_sbg_my_expt/sge
@@ -57,7 +57,7 @@ uv run seqtoscore-lite sge-script manifest.csv --config config.yaml \
 
 ## For Wet-Lab Staff: Sample Naming & Sample Sheets (4 Quick Rules)
 
-You do **not** need to hand-build an experiment manifest for `seqtoscore-lite`. Just follow four simple habits when filling out the lab sequencing sample sheet:
+You do **not** need to hand-build an experiment manifest for `seqtoscore`. Just follow four simple habits when filling out the lab sequencing sample sheet:
 
 1. **Keep `Sample_ID` clean (no spaces):** Use letters, numbers, `_`, or `-` and include the library, condition, channel/bin, and replicate (e.g., `EGFR_SB1_HSP90i_Flag_1`, `F8_MAVE2_anti-A2_Q1_Rep1`).
 2. **Tag re-sequenced samples with `_reseq_<YYYYMMDD>`:** If you are sequencing the **exact same tubes deeper** from an earlier run, append `_reseq_<YYYYMMDD>` to `Sample_ID` (e.g., `RET_SB2_DMSO_Flag_1_reseq_20261125`) — the pipeline automatically sums reads with the earlier run (`merge_mode=sum`) before applying count cutoffs. For an **independent biological repeat**, use `_repeat_<YYYYMMDD>` (or a new replicate number) so it is scored as a separate replicate (`merge_mode=separate_rep`).

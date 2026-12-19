@@ -17,8 +17,8 @@ import numpy as np
 import pandas as pd
 from isal import igzip
 
-from seqtoscore_lite.config import ExtractConfig, sanitize_key
-from seqtoscore_lite.extract import (
+from seqtoscore.config import ExtractConfig, sanitize_key
+from seqtoscore.extract import (
     ExtractionStats,
     extract_barcodes_chunk,
     iter_fastq_chunks,
@@ -435,7 +435,7 @@ def run_barcode_qc_batch(
     if not skip_plots and summaries:
         _write_barcode_qc_html(summaries, output_dir / "barcode_qc_report.html")
 
-    from seqtoscore_lite.provenance import build_catalog, write_barcode_qc_provenance
+    from seqtoscore.provenance import build_catalog, write_barcode_qc_provenance
 
     write_barcode_qc_provenance(
         output_dir,

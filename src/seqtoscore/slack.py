@@ -330,7 +330,7 @@ def build_run_summary_message(
     header_label = run_label or (metas[0]["experiment_id"] if len(metas) == 1 else f"{len(metas)} experiments")
 
     lines = [
-        f":dna: *seqtoscore-lite Run Summary — `{header_label}`*",
+        f":dna: *seqtoscore Run Summary — `{header_label}`*",
         f"Owner: `{owner_str}` · Experiments: *{len(metas)}*",
         "",
     ]
@@ -413,7 +413,7 @@ def build_qc_pdf(
         fig, ax = plt.subplots(figsize=(11, 8.5))
         ax.axis("off")
         ax.text(
-            0.02, 0.96, f"seqtoscore-lite QC Summary — {title_label}",
+            0.02, 0.96, f"seqtoscore QC Summary — {title_label}",
             fontsize=15, fontweight="bold", color="#1a365d", va="top",
         )
         owners = sorted({m["owner"] for m in metas if m["owner"]})

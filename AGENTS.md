@@ -1,10 +1,10 @@
 # AGENTS.md — Guide for AI Coding & Research Agents
 
-This file provides practical instructions for AI agents (Antigravity, Claude Code, Codex, Cursor, etc.) running or extending **`seqtoscore-lite`** on behalf of users.
+This file provides practical instructions for AI agents (Antigravity, Claude Code, Codex, Cursor, etc.) running or extending **`seqtoscore`** on behalf of users.
 
 ## 1. What This Repo Does
 
-`seqtoscore-lite` is a fast, cross-platform Python + native-wheel barcode counting and variant scoring pipeline for **LABEL-seq**, **FACS sort-seq (VAMP-seq / MultiSTEP)**, **growth & selection assays (Enrich2)**, and **map-free library barcode QC**, built as the downstream sibling of [`subassembly_lite`](https://github.com/FowlerLab/subassembly_lite).
+`seqtoscore` is a fast, cross-platform Python + native-wheel barcode counting and variant scoring pipeline for **LABEL-seq**, **FACS sort-seq (VAMP-seq / MultiSTEP)**, **growth & selection assays (Enrich2)**, and **map-free library barcode QC**, built as the downstream sibling of [`subassembly_lite`](https://github.com/FowlerLab/subassembly_lite).
 
 - **Scope:** Demuxed short-read FASTQs (paired-end or single-end) + `subassembly_lite` / `pacybara` barcode-variant map(s) + optional `standards.csv` → cached per-FASTQ barcode counts → per-variant primary `score_*` (+ CI) and optional standardized `std_score_*` (+ CI), full barcode audit table, and self-contained `qc_report.html`.
 - **Zero external CLI dependencies:** Do **not** introduce shell calls to `pear`, `bowtie2`, `samtools`, `Rscript`, Conda, or Docker. Everything runs inside `uv` via pure Python + PyPI wheels (`isal`, `numpy`, `pandas`, `scipy`, `matplotlib`, `pyyaml`, `click`).
@@ -12,9 +12,9 @@ This file provides practical instructions for AI agents (Antigravity, Claude Cod
 ## 2. Repository Map
 
 ```text
-seqtoscore-lite/
-├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (seqtoscore-lite)
-├── src/seqtoscore_lite/
+seqtoscore/
+├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (seqtoscore)
+├── src/seqtoscore/
 │   ├── cli.py                           # Click CLI: probe, count, score, run, verify, catalog, barcode-qc, import-sheet, sge-script
 │   ├── config.py                        # Manifest, ExperimentConfig, YAML config dataclasses + canonical assay presets
 │   ├── maps.py                          # Multi-map subassembly_lite/pacybara loader + universal standards.csv
@@ -34,7 +34,7 @@ seqtoscore-lite/
 │   ├── sge.py                           # SGE array-job generator + messy lab pooling-sheet importer
 │   └── pipeline.py                      # End-to-end orchestration (Stage 1 cache + Stage 2 scoring)
 ├── tests/
-│   └── test_seqtoscore_lite.py          # Fast deterministic unit + end-to-end tests
+│   └── test_seqtoscore.py          # Fast deterministic unit + end-to-end tests
 └── docs/
     ├── usage.md                         # Input schemas, CLI reference, outputs, troubleshooting
     ├── architecture.md                  # Two-stage cache model, aggregation levels, pluggable scoring/CIs
@@ -67,24 +67,24 @@ uv sync --extra dev
 MPLCONFIGDIR=/tmp/mpl_cache uv run pytest -v
 
 # Probe representative FASTQ pair against barcode map(s) + optional standards.csv
-uv run seqtoscore-lite probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
+uv run seqtoscore probe sample_R1.fastq.gz --r2 sample_R2.fastq.gz \
   --map araf_nterm=ARAF_clusters_transl_softfilter.csv.gz \
   --standards standards.csv --write-config config.yaml
 
 # Run end-to-end (incremental Stage 1 cache + fresh Stage 2 scoring)
-MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite run manifest.csv \
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore run manifest.csv \
   --config config.yaml --workspace results/araf --cpus 6
 
 # Re-score instantly from cached counts
-MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite score manifest.csv \
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore score manifest.csv \
   --config config.yaml --workspace results/araf
 
 # Map-free library barcode diversity QC
-MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite barcode-qc \
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore barcode-qc \
   --manifest barcode_qc_manifest.csv --data-dir fastqs/ --output-dir results/bqc --cpus 4
 
 # Preview (dry-run) or send a run summary + native QC PDF to #ngs_sequencing
-MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite notify-slack \
+MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore notify-slack \
   results/expt1 results/expt2 --run-label 20261217 [--send]
 ```
 
@@ -93,10 +93,11 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run seqtoscore-lite notify-slack \
 See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the shared cluster layout (`raw_data/`, `reference_data/`, `pipeline_outputs/{LABELSEQ,SORTSEQ,GROWTH,LibraryBuild}/<expt>/`) and plain-language prompts.
 
 ### Cluster Rules (Strict)
-- **Never write, modify, move, or delete any file outside the user's home directory (`$HOME` / `~`) or `/net/fowler/vol1/shared/pipeline_outputs/`** (unless the user explicitly approves an additional target path in the session). Keep `uv`, caches (`XDG_CACHE_HOME`, `MPLCONFIGDIR`), repos, and scratch scripts inside `$HOME` (or compute-node `$TMPDIR`), and write pipeline runs strictly inside `/net/fowler/vol1/shared/pipeline_outputs/`.
-- **Treat `raw_data/` and `reference_data/` as strictly read-only** — never modify, rename, or delete any file inside them.
-- **Never run heavy counting/scoring on a login node** (`nexus3`). Use **SGE (`qsub`)** array jobs or an allocated `qlogin` compute node.
-- **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`).
+- **Never write, modify, move, or delete any file outside the user's home directory (`$HOME` / `~`) or `/net/fowler/vol1/shared/pipeline_outputs/`** (unless the user explicitly approves an additional target path in the session), with one narrow exception below for dataset-local `AGENTS.md` notes. Keep `uv`, caches (`XDG_CACHE_HOME`, `MPLCONFIGDIR`), repos, and scratch scripts inside `$HOME` (or compute-node `$TMPDIR`), write pipeline runs strictly inside `/net/fowler/vol1/shared/pipeline_outputs/`, and keep shared experiment folders group-writable (`chmod -R g+rwX`) for `fowlerlab`.
+- **Treat all data files in `raw_data/` and `reference_data/` as strictly read-only** — never modify, rename, or delete FASTQs, BAMs, BC LUTs, standards CSVs, or `bcl2fastq`/`bcl-convert` `SampleSheet.csv` files.
+  - **Dataset-local `AGENTS.md` exception (progressive disclosure):** To keep repo-wide `AGENTS.md` concise as datasets accumulate, agents **may** create or update a plain-text `AGENTS.md` inside a target `raw_data/` or `reference_data/` directory (only after confirming with the user and when directory permissions allow) to record dataset-specific quirks (e.g., overlapping legacy LUT sets, construct tags, swapped sample notes). **Always check for and read any `AGENTS.md` files in an inspected `raw_data/`/`reference_data/` directory and its parent directories up to `raw_data/` before probing or drafting manifests.**
+- **Never run heavy counting/scoring on a login node** (`nexus3`). Use **SGE (`qsub`)** array jobs or an allocated `qlogin` compute node. Note that non-login `ssh gs` shells need `/opt/sge/bin/lx-amd64` on `PATH` and `/opt/sge/default/common/settings.sh` sourced (avoid `set -u` while sourcing `/etc/profile` due to `/etc/profile.d/Z97-byobu.sh`).
+- **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`) and invoke commands with `ssh -o BatchMode=yes gs` so expired sessions fail cleanly instead of hanging.
 
 ### Interview & Launch Protocol
 1. **User authenticates once** (`ssh -MNf gs`).
@@ -104,9 +105,9 @@ See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [
 3. **Agent reads `raw_data/` sample sheets read-only** (using `find_run_sample_sheet()` priority: (1) `SampleSheet.csv` if it already has `pipeline_notes` from future integrated `bcl-convert` demux, (2) retrospective `gsheet_sample_sheet_<run>.csv`, (3) bare `SampleSheet.csv`; parses `pipeline_notes` + `_reseq_<DATE>` / `_repeat_<DATE>` `Sample_ID` tags). When a retrospective run's `SampleSheet.csv` lacks `pipeline_notes` and an annotated Google Sheet tab is used, archive a read-only snapshot (`gsheet_sample_sheet_<run>.csv`, `chmod 0444` write-once if approved at kickoff, and/or `<expt>/source_sample_sheets/`) — **never** modify `bcl2fastq`/`bcl-convert`'s original `SampleSheet.csv`. Run a concise interview only for genuine ambiguities (missing channels/replicates, `merge_mode`, condition labels, C-term MCP tag, `standards.csv` version, BC LUT path).
 4. **Agent drafts `<expt>/manifest.csv` and runs `probe`** on representative FASTQ pair(s) to draft `<expt>/config.yaml`.
 5. **Mandatory Pre-Launch Confirmation Gate:** Before submitting any SGE jobs or running full local scoring, the agent **MUST** show the user a concise summary table of the final analyses to be run (output paths, matched BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml`**, waiting for explicit user approval before launching.
-6. **Agent generates and submits SGE jobs** (`seqtoscore-lite sge-script` + `bash sge/submit_all.sh`), monitors with `qstat`, runs `seqtoscore-lite verify <expt>` and `seqtoscore-lite catalog <pipeline_outputs_root>`, and reports QC metrics + links to `qc/qc_report.html`.
+6. **Agent generates and submits SGE jobs** (`seqtoscore sge-script` + `bash sge/submit_all.sh`), monitors with `qstat`, runs `seqtoscore verify <expt>` and `seqtoscore catalog <pipeline_outputs_root>`, and reports QC metrics + links to `qc/qc_report.html`.
 7. **Post-Run Slack Summary to `#ngs_sequencing` (Bot Token + QC PDF):** After `verify --strict` and `catalog` pass for a sequencing run, check whether a Slack bot token is configured (`~/.config/seqtoscore/slack_bot_token`, `$SEQTOSCORE_SLACK_BOT_TOKEN`, `$SLACK_BOT_TOKEN`, or `$SEQTOSCORE_SLACK_TOKEN_FILE`):
-   - **If configured:** Run `seqtoscore-lite notify-slack <expt1> [expt2 ...] --run-label <YYYYMMDD>` (dry-run preview; pull `provenance.json` + `scores/*/qc/{summary.json,qc_report.html}` locally first if running from a laptop since cluster compute nodes lack outbound HTTPS). Show the user the exact drafted summary and compiled QC PDF attachment, and post to `#ngs_sequencing` with `--send` **only after explicit user confirmation**.
+   - **If configured:** Run `seqtoscore notify-slack <expt1> [expt2 ...] --run-label <YYYYMMDD>` (dry-run preview; pull `provenance.json` + `scores/*/qc/{summary.json,qc_report.html}` locally first if running from a laptop since cluster compute nodes lack outbound HTTPS). Show the user the exact drafted summary and compiled QC PDF attachment, and post to `#ngs_sequencing` with `--send` **only after explicit user confirmation**.
    - **If not configured:** Check `~/.config/seqtoscore/slack_prompted`. If that marker file does **not** exist, prompt the user **once** with concise instructions from [docs/slack_notifications.md](docs/slack_notifications.md) to set up their `SeqToScore Bot` token (`~/.config/seqtoscore/slack_bot_token`, `chmod 600`) so future runs can post summaries + QC PDFs to `#ngs_sequencing`. If the user chooses to skip, create `~/.config/seqtoscore/slack_prompted` so future runs do not prompt again.
 
 ## 6. Critical Invariants
@@ -119,4 +120,4 @@ See [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) and [
 - **Gain correction scale guard:** Replicate covariance gain correction (`log10` transform) only runs on strictly positive ratio scales (`supports_gain_correction=True`); it is automatically skipped on `sortseq` (`wt_nonsense`) and `enrich2` (log-space) scores.
 - **Atomic cache writes:** Never write directly to `counts/<sample>.counts.tsv.gz`; always write to a PID-scoped `.tmp` file and `os.replace()`.
 - **Lazy Matplotlib import:** Keep `matplotlib` imported inside plotting functions (`qc.py`, `barcode_qc.py`).
-- **Pluggable extensions:** New scorers register via `register_scorer`; new error models register via `register_error_model`. Every bug fix or new mode must add a deterministic test in `tests/test_seqtoscore_lite.py` and pass `uv run pytest -v`.
+- **Pluggable extensions:** New scorers register via `register_scorer`; new error models register via `register_error_model`. Every bug fix or new mode must add a deterministic test in `tests/test_seqtoscore.py` and pass `uv run pytest -v`.

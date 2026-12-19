@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from seqtoscore_lite import __version__
-from seqtoscore_lite.config import PipelineConfig, SampleEntry
-from seqtoscore_lite.maps import BarcodeRegistry
+from seqtoscore import __version__
+from seqtoscore.config import PipelineConfig, SampleEntry
+from seqtoscore.maps import BarcodeRegistry
 
 PROVENANCE_FILENAME = "provenance.json"
 DATE_PREFIX_RE = re.compile(r"^(\d{8})_")
@@ -255,7 +255,7 @@ def write_provenance(
             "hostname": socket.gethostname(),
         },
         "software": {
-            "name": "seqtoscore-lite",
+            "name": "seqtoscore",
             "version": __version__,
             "git_commit": _git_commit_short(),
         },
@@ -365,7 +365,7 @@ def write_barcode_qc_provenance(
             "hostname": socket.gethostname(),
         },
         "software": {
-            "name": "seqtoscore-lite",
+            "name": "seqtoscore",
             "version": __version__,
             "git_commit": _git_commit_short(),
         },
@@ -386,7 +386,7 @@ def write_barcode_qc_provenance(
 
 
 # ---------------------------------------------------------------------------
-# Traceability verification (`seqtoscore-lite verify`)
+# Traceability verification (`seqtoscore verify`)
 # ---------------------------------------------------------------------------
 
 
@@ -474,7 +474,7 @@ def verify_workspace(
 
 
 # ---------------------------------------------------------------------------
-# Central NFS-safe Experiment Catalog (`seqtoscore-lite catalog`)
+# Central NFS-safe Experiment Catalog (`seqtoscore catalog`)
 # ---------------------------------------------------------------------------
 
 
@@ -561,7 +561,7 @@ def _render_catalog_html(rows: list[dict[str, Any]], root: Path, built_at: str) 
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>seqtoscore-lite Experiment Catalog</title>
+<title>seqtoscore Experiment Catalog</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 24px; color: #1e293b; background: #f8fafc; }}
   h1 {{ margin: 0 0 4px 0; font-size: 22px; }}
@@ -592,7 +592,7 @@ def _render_catalog_html(rows: list[dict[str, Any]], root: Path, built_at: str) 
 </style>
 </head>
 <body>
-<h1>seqtoscore-lite Experiment Catalog</h1>
+<h1>seqtoscore Experiment Catalog</h1>
 <div class="meta">Root: <code>{html.escape(str(root))}</code> · Built: {html.escape(built_at)} · <a href="experiments.tsv">Download experiments.tsv</a></div>
 <div class="kpis">
   <div class="kpi"><div class="val">{n_expts}</div><div class="lbl">Experiments</div></div>

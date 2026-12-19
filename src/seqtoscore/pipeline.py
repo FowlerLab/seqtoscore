@@ -12,21 +12,21 @@ import numpy as np
 import pandas as pd
 from isal import igzip
 
-from seqtoscore_lite.config import PipelineConfig, SampleEntry, sanitize_key
-from seqtoscore_lite.count import count_all_samples, count_paths
-from seqtoscore_lite.identity import canonicalize_variant
-from seqtoscore_lite.maps import BarcodeRegistry
-from seqtoscore_lite.provenance import build_catalog, write_provenance
-from seqtoscore_lite.qc import generate_cell_qc
-from seqtoscore_lite.scoring.calibration import (
+from seqtoscore.config import PipelineConfig, SampleEntry, sanitize_key
+from seqtoscore.count import count_all_samples, count_paths
+from seqtoscore.identity import canonicalize_variant
+from seqtoscore.maps import BarcodeRegistry
+from seqtoscore.provenance import build_catalog, write_provenance
+from seqtoscore.qc import generate_cell_qc
+from seqtoscore.scoring.calibration import (
     apply_gain_correction,
     apply_standard_curve,
     classify_variants,
     compute_ev_threshold,
     split_unscorable_variants,
 )
-from seqtoscore_lite.scoring.error_models import get_error_model
-from seqtoscore_lite.scoring.scorers import get_scorer
+from seqtoscore.scoring.error_models import get_error_model
+from seqtoscore.scoring.scorers import get_scorer
 
 
 def _read_cached_counts(counts_path: Path) -> pd.DataFrame:
@@ -178,7 +178,7 @@ def _assemble_cell_barcode_table(
             c_path, q_path = count_paths(cache_dir, e.sample_id)
             if not c_path.exists():
                 raise FileNotFoundError(
-                    f"Cached count file missing for {e.sample_id}: {c_path}. Run `seqtoscore-lite count` first."
+                    f"Cached count file missing for {e.sample_id}: {c_path}. Run `seqtoscore count` first."
                 )
             if e.sample_id not in seen_qc_ids and q_path.exists():
                 sample_qcs.append(json.loads(q_path.read_text(encoding="utf-8")))
@@ -653,7 +653,7 @@ def run_pipeline(
     map_paths_by_lib = {
         lib: p for lib, (_, p) in zip(registry.library_names, map_specs)
     }
-    log_fn(f"=== seqtoscore-lite: {len(samples)} FASTQ entries -> {workspace} ===")
+    log_fn(f"=== seqtoscore: {len(samples)} FASTQ entries -> {workspace} ===")
     count_qcs = count_all_samples(
         samples,
         registry,
