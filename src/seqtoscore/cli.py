@@ -474,6 +474,7 @@ def cmd_catalog(outputs_root: Path, output_dir: Path | None) -> None:
 @click.option("--qc-pdf-out", type=click.Path(path_type=Path), default=None, help="Explicit output path for the compiled QC summary PDF.")
 @click.option("--catalog-path", type=str, default=None, help="Optional catalog path/link to include in the footer.")
 @click.option("--token", type=str, default=None, help="Slack bot token (`xoxb-...`); prefer ~/.config/seqtoscore/slack_bot_token or $SEQTOSCORE_SLACK_BOT_TOKEN.")
+@click.option("--no-channel-mention", is_flag=True, help="Do not prefix the message with @channel (<!channel>).")
 @click.option("--send", is_flag=True, help="Actually post to Slack (default is safe dry-run preview).")
 def cmd_notify_slack(
     workspaces: tuple[Path, ...],
@@ -484,6 +485,7 @@ def cmd_notify_slack(
     qc_pdf_out: Path | None,
     catalog_path: str | None,
     token: str | None,
+    no_channel_mention: bool,
     send: bool,
 ) -> None:
     """Preview or post a run summary + native QC PDF attachment to Slack via SeqToScore Bot."""
@@ -503,6 +505,7 @@ def cmd_notify_slack(
         include_qc_pdf=not no_qc_pdf,
         qc_pdf_path=qc_pdf_out,
         catalog_path=catalog_path,
+        mention_channel=not no_channel_mention,
         dry_run=not send,
     )
 

@@ -1602,13 +1602,17 @@ def test_slack_summary_qc_pdf_and_mocked_upload(tmp_path: Path, monkeypatch):
         encoding="utf-8",
     )
 
-    # 1. Summary formatting
+    # 1. Summary formatting (includes <!channel> by default; can be disabled)
     text, metas = build_run_summary_message([ws], run_label="20261217")
+    assert text.startswith("<!channel> ")
     assert "20261217" in text
     assert "dfowler" in text
     assert "4,200" in text
     assert "91.5%" in text
     assert "0.890" in text
+
+    text_quiet, _ = build_run_summary_message([ws], run_label="20261217", mention_channel=False)
+    assert "<!channel>" not in text_quiet
 
     # 2. Pure-Matplotlib QC PDF creation
     out_pdf = tmp_path / "run_qc.pdf"

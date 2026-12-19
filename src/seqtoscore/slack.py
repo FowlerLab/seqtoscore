@@ -22,6 +22,10 @@ from typing import Any
 SLACK_API_BASE = "https://slack.com/api"
 DEFAULT_CHANNEL = "#ngs_sequencing"
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "seqtoscore"
+CONFIG_DIRS = (
+    DEFAULT_CONFIG_DIR,
+    Path.home() / ".config" / "fowlerlab",
+)
 TOKEN_FILENAME = "slack_bot_token"
 CHANNEL_FILENAME = "slack_channel"
 PROMPTED_FILENAME = "slack_prompted"
@@ -41,20 +45,27 @@ def resolve_slack_token(
         if val:
             return val
 
-    cfg_dir = config_dir or DEFAULT_CONFIG_DIR
-    token_file = cfg_dir / TOKEN_FILENAME
-    if token_file.is_file():
-        val = token_file.read_text(encoding="utf-8").strip()
-        if val:
-            return val
+    cfg_dirs = (config_dir,) if config_dir is not None else CONFIG_DIRS
+    for cfg_dir in cfg_dirs:
+        try:
+            token_file = cfg_dir / TOKEN_FILENAME
+            if token_file.is_file():
+                val = token_file.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            continue
 
     shared_path = os.environ.get("SEQTOSCORE_SLACK_TOKEN_FILE", "").strip()
     if shared_path:
-        p = Path(shared_path)
-        if p.is_file():
-            val = p.read_text(encoding="utf-8").strip()
-            if val:
-                return val
+        try:
+            p = Path(shared_path)
+            if p.is_file():
+                val = p.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            pass
 
     return None
 
@@ -72,12 +83,16 @@ def resolve_slack_channel(
     if env_ch:
         return env_ch
 
-    cfg_dir = config_dir or DEFAULT_CONFIG_DIR
-    ch_file = cfg_dir / CHANNEL_FILENAME
-    if ch_file.is_file():
-        val = ch_file.read_text(encoding="utf-8").strip()
-        if val:
-            return val
+    cfg_dirs = (config_dir,) if config_dir is not None else CONFIG_DIRS
+    for cfg_dir in cfg_dirs:
+        try:
+            ch_file = cfg_dir / CHANNEL_FILENAME
+            if ch_file.is_file():
+                val = ch_file.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            continue
 
     return DEFAULT_CHANNEL
 
@@ -322,15 +337,17 @@ def build_run_summary_message(
     *,
     run_label: str | None = None,
     catalog_path: str | None = None,
+    mention_channel: bool = True,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Build a crisp Slack mrkdwn run summary across one or more experiment workspaces."""
     metas = [_load_workspace_metrics(Path(ws)) for ws in workspaces]
     owners = sorted({m["owner"] for m in metas if m["owner"]})
     owner_str = ", ".join(owners) if owners else "unknown"
     header_label = run_label or (metas[0]["experiment_id"] if len(metas) == 1 else f"{len(metas)} experiments")
+    mention_prefix = "<!channel> " if mention_channel else ""
 
     lines = [
-        f":dna: *seqtoscore Run Summary — `{header_label}`*",
+        f"{mention_prefix}:dna: *seqtoscore Run Summary — `{header_label}`*",
         f"Owner: `{owner_str}` · Experiments: *{len(metas)}*",
         "",
     ]
@@ -510,11 +527,15 @@ def post_slack_report(
     include_qc_pdf: bool = True,
     qc_pdf_path: Path | None = None,
     catalog_path: str | None = None,
+    mention_channel: bool = True,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Format run summary, optionally build QC PDF, and post to Slack (or preview if dry_run)."""
     message, metas = build_run_summary_message(
-        workspaces, run_label=run_label, catalog_path=catalog_path
+        workspaces,
+        run_label=run_label,
+        catalog_path=catalog_path,
+        mention_channel=mention_channel,
     )
     attachments: list[Path] = []
 

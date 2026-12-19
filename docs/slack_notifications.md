@@ -75,6 +75,7 @@ Additional flags:
 - `--attach path/to/extra_report.pdf` (repeatable) — attach custom benchmark or run PDFs alongside the auto-generated QC PDF.
 - `--no-qc-pdf` — post the text summary only without compiling a QC PDF.
 - `--qc-pdf-out /tmp/20261217_qc.pdf` — save the compiled QC PDF to an explicit local path (useful when experiment folders are staged locally or read-only).
+- `--no-channel-mention` — omit the default `@channel` (`<!channel>`) prefix (e.g. for retrospective backfills or tests).
 
 ### Opting Out of Agent Prompts
 
