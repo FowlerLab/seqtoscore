@@ -72,6 +72,7 @@ See [docs/pipeline_notes_spec.md](docs/pipeline_notes_spec.md) for the full copy
 
 ## Documentation
 
+- **[Visual Lab Guide (2-page Quick Reference + Printable PDF)](https://fowler-web.gs.washington.edu/#guides/seqtoscore)** — Live guide hosted in the Fowler Lab Dashboard ([Architecture Overview](https://fowler-web.gs.washington.edu/#guides/overview))
 - [docs/usage.md](docs/usage.md) — Input schemas, CLI reference, outputs (`score_*` & `std_score_*`), and troubleshooting
 - [docs/architecture.md](docs/architecture.md) — Two-stage cache model, PE Q-score consensus, barcode vs. variant aggregation, and pluggable scoring/CI architecture
 - [docs/agentic_manifest_workflow.md](docs/agentic_manifest_workflow.md) — Shared cluster directory layout, agentic manifest interview, and pre-launch confirmation gate
