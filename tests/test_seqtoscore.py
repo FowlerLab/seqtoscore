@@ -1615,9 +1615,41 @@ def test_slack_summary_qc_pdf_and_mocked_upload(tmp_path: Path, monkeypatch):
     assert "4,200" in text
     assert "91.5%" in text
     assert "0.890" in text
+    # Local tmp_path does not emit an rsync command unless explicitly requested
+    assert "rsync -avhP" not in text
 
     text_quiet, _ = build_run_summary_message([ws], run_label="20261217", mention_channel=False)
     assert "<!channel>" not in text_quiet
+
+    # Cluster paths recorded in provenance.json automatically include copy-pasteable rsync incantations
+    monkeypatch.delenv("SEQTOSCORE_RSYNC_HOST", raising=False)
+    monkeypatch.delenv("FOWLERLAB_RSYNC_HOST", raising=False)
+    monkeypatch.setattr("seqtoscore.slack.CONFIG_DIRS", (tmp_path / "empty_cfg",))
+    cluster_ws = "/net/fowler/vol1/shared/pipeline_outputs/LABELSEQ/20261217_dfowler_EGFR_SB1_abundance_HSP90i"
+    (ws / "provenance.json").write_text(
+        json.dumps({
+            "experiment": {
+                "id": "20261217_dfowler_EGFR_SB1_abundance_HSP90i",
+                "owner": "dfowler",
+                "workspace": cluster_ws,
+                "description": "EGFR SB1 HSP90i test run",
+            },
+        }),
+        encoding="utf-8",
+    )
+    text_cluster, _ = build_run_summary_message([ws], run_label="20261217")
+    assert f"rsync -avhP nexus.gs.washington.edu:{cluster_ws} ." in text_cluster
+    assert "<netid>@" in text_cluster
+
+    text_no_rsync, _ = build_run_summary_message([ws], run_label="20261217", include_rsync=False)
+    assert "rsync -avhP" not in text_no_rsync
+    assert f"`{cluster_ws}`" in text_no_rsync
+
+    text_custom_host, _ = build_run_summary_message(
+        [ws], run_label="20261217", rsync_host="dfowler@nexus.gs.washington.edu"
+    )
+    assert f"rsync -avhP dfowler@nexus.gs.washington.edu:{cluster_ws} ." in text_custom_host
+    assert "<netid>@" not in text_custom_host
 
     # 2. Pure-Matplotlib QC PDF creation
     out_pdf = tmp_path / "run_qc.pdf"

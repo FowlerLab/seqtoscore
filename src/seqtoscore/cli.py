@@ -24,6 +24,7 @@ from seqtoscore.provenance import build_catalog, verify_workspace
 from seqtoscore.sge import import_pooling_sheet, write_sge_scripts
 from seqtoscore.slack import (
     DEFAULT_CHANNEL,
+    DEFAULT_RSYNC_HOST,
     post_slack_report,
     resolve_slack_channel,
     resolve_slack_token,
@@ -487,6 +488,8 @@ def cmd_catalog(outputs_root: Path, output_dir: Path | None) -> None:
 @click.option("--catalog-path", type=str, default=None, help="Optional catalog path/link to include in the footer.")
 @click.option("--token", type=str, default=None, help="Slack bot token (`xoxb-...`); prefer ~/.config/seqtoscore/slack_bot_token or $SEQTOSCORE_SLACK_BOT_TOKEN.")
 @click.option("--no-channel-mention", is_flag=True, help="Do not prefix the message with @channel (<!channel>).")
+@click.option("--rsync-host", type=str, default=None, help=f"SSH host for copy-pasteable rsync download commands (default: {DEFAULT_RSYNC_HOST}).")
+@click.option("--no-rsync", is_flag=True, help="Omit copy-pasteable rsync download commands from the Slack summary.")
 @click.option("--send", is_flag=True, help="Actually post to Slack (default is safe dry-run preview).")
 def cmd_notify_slack(
     workspaces: tuple[Path, ...],
@@ -498,6 +501,8 @@ def cmd_notify_slack(
     catalog_path: str | None,
     token: str | None,
     no_channel_mention: bool,
+    rsync_host: str | None,
+    no_rsync: bool,
     send: bool,
 ) -> None:
     """Preview or post a run summary + native QC PDF attachment to Slack via SeqToScore Bot."""
@@ -518,6 +523,8 @@ def cmd_notify_slack(
         qc_pdf_path=qc_pdf_out,
         catalog_path=catalog_path,
         mention_channel=not no_channel_mention,
+        include_rsync=not no_rsync,
+        rsync_host=rsync_host,
         dry_run=not send,
     )
 

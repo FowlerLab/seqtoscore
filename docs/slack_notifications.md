@@ -76,6 +76,8 @@ Additional flags:
 - `--no-qc-pdf` — post the text summary only without compiling a QC PDF.
 - `--qc-pdf-out /tmp/20261217_qc.pdf` — save the compiled QC PDF to an explicit local path (useful when experiment folders are staged locally or read-only).
 - `--no-channel-mention` — omit the default `@channel` (`<!channel>`) prefix (e.g. for retrospective backfills or tests).
+- `--rsync-host <host>` — override the SSH host used in copy-pasteable `rsync -avhP <host>:<cluster_path> .` blocks (default: `nexus.gs.washington.edu`, also configurable via `SEQTOSCORE_RSYNC_HOST`, `FOWLERLAB_RSYNC_HOST`, or `~/.config/fowlerlab/rsync_host`). Automatically included for cluster output paths (`/net/...`, `/gscratch/...`, `/projects/...`).
+- `--no-rsync` — omit copy-pasteable `rsync` download commands and print bare cluster paths instead.
 
 ### Opting Out of Agent Prompts
 

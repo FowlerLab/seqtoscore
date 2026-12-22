@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shlex
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,8 @@ from typing import Any
 
 SLACK_API_BASE = "https://slack.com/api"
 DEFAULT_CHANNEL = "#ngs_sequencing"
+DEFAULT_RSYNC_HOST = "nexus.gs.washington.edu"
+CLUSTER_PATH_PREFIXES = ("/net/", "/gscratch/", "/projects/")
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "seqtoscore"
 CONFIG_DIRS = (
     DEFAULT_CONFIG_DIR,
@@ -28,6 +31,7 @@ CONFIG_DIRS = (
 )
 TOKEN_FILENAME = "slack_bot_token"
 CHANNEL_FILENAME = "slack_channel"
+RSYNC_HOST_FILENAME = "rsync_host"
 PROMPTED_FILENAME = "slack_prompted"
 
 
@@ -95,6 +99,51 @@ def resolve_slack_channel(
             continue
 
     return DEFAULT_CHANNEL
+
+
+def resolve_rsync_host(
+    explicit_host: str | None = None,
+    *,
+    config_dir: Path | None = None,
+) -> str:
+    """Resolve remote SSH host for copy-pasteable rsync download commands."""
+    if explicit_host and explicit_host.strip():
+        return explicit_host.strip()
+
+    for env_key in ("SEQTOSCORE_RSYNC_HOST", "FOWLERLAB_RSYNC_HOST"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+
+    cfg_dirs = (config_dir,) if config_dir is not None else CONFIG_DIRS
+    for cfg_dir in cfg_dirs:
+        try:
+            host_file = cfg_dir / RSYNC_HOST_FILENAME
+            if host_file.is_file():
+                val = host_file.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            continue
+
+    return DEFAULT_RSYNC_HOST
+
+
+def _is_cluster_path(path_str: str) -> bool:
+    return path_str.strip().startswith(CLUSTER_PATH_PREFIXES)
+
+
+def format_rsync_command(
+    remote_path: str | Path,
+    *,
+    host: str = DEFAULT_RSYNC_HOST,
+) -> str | None:
+    """Format a copy-pasteable `rsync -avhP` command pulling a remote directory into `.`."""
+    p = str(remote_path).strip().rstrip("/")
+    h = host.strip()
+    if not p or not h:
+        return None
+    return f"rsync -avhP {shlex.quote(f'{h}:{p}')} ."
 
 
 def slack_setup_instructions(channel: str = DEFAULT_CHANNEL) -> str:
@@ -338,6 +387,8 @@ def build_run_summary_message(
     run_label: str | None = None,
     catalog_path: str | None = None,
     mention_channel: bool = True,
+    include_rsync: bool = True,
+    rsync_host: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Build a crisp Slack mrkdwn run summary across one or more experiment workspaces."""
     metas = [_load_workspace_metrics(Path(ws)) for ws in workspaces]
@@ -345,6 +396,9 @@ def build_run_summary_message(
     owner_str = ", ".join(owners) if owners else "unknown"
     header_label = run_label or (metas[0]["experiment_id"] if len(metas) == 1 else f"{len(metas)} experiments")
     mention_prefix = "<!channel> " if mention_channel else ""
+    explicit_host = bool(rsync_host and rsync_host.strip())
+    eff_host = resolve_rsync_host(rsync_host)
+    emitted_rsync = False
 
     lines = [
         f"{mention_prefix}:dna: *seqtoscore Run Summary — `{header_label}`*",
@@ -384,8 +438,25 @@ def build_run_summary_message(
                 parts.append(f"{c['total_reads']/1e6:.1f}M reads ({c['map_pct']:.1f}% mapped)")
             warn_str = f" :warning: {'; '.join(c['warnings'])}" if c["warnings"] else ""
             lines.append(f"  • `{c['cell']}`: " + " · ".join(parts) + warn_str)
-        lines.append(f"  `{m['workspace']}`")
+        ws_path = m["workspace"]
+        rsync_cmd = (
+            format_rsync_command(ws_path, host=eff_host)
+            if include_rsync and (explicit_host or _is_cluster_path(ws_path))
+            else None
+        )
+        if rsync_cmd:
+            emitted_rsync = True
+            lines.append("```")
+            lines.append(rsync_cmd)
+            lines.append("```")
+        else:
+            lines.append(f"  `{ws_path}`")
         lines.append("")
+
+    if emitted_rsync and "@" not in eff_host:
+        lines.append(
+            f"_Tip: prefix `<netid>@` before `{eff_host}` if your local username differs from your UW NetID._"
+        )
 
     if catalog_path:
         lines.append(f"Catalog: `{catalog_path}`")
@@ -528,6 +599,8 @@ def post_slack_report(
     qc_pdf_path: Path | None = None,
     catalog_path: str | None = None,
     mention_channel: bool = True,
+    include_rsync: bool = True,
+    rsync_host: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Format run summary, optionally build QC PDF, and post to Slack (or preview if dry_run)."""
@@ -536,6 +609,8 @@ def post_slack_report(
         run_label=run_label,
         catalog_path=catalog_path,
         mention_channel=mention_channel,
+        include_rsync=include_rsync,
+        rsync_host=rsync_host,
     )
     attachments: list[Path] = []
 
