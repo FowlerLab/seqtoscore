@@ -89,19 +89,30 @@ def compute_variant_recovery(
     # Theoretical single-AA missense completeness: scored missense / (L * 19)
     inferred = False
     eff_len = protein_length
+    min_pos_obs: int | None = None
+    max_pos_obs: int | None = None
     if eff_len is None:
         pos_sources = [non_ctrl_scored]
         if lut_variants_df is not None and len(lut_variants_df):
             pos_sources.append(lut_variants_df)
-        max_pos = 0
+        mins: list[int] = []
+        maxs: list[int] = []
         for src_df in pos_sources:
             if "position" in src_df.columns and "variant_category" in src_df.columns:
                 sub = src_df[src_df["variant_category"].isin(["missense", "synonymous", "nonsense"])]
                 p = pd.to_numeric(sub["position"], errors="coerce").dropna()
                 if len(p):
-                    max_pos = max(max_pos, int(p.max()))
-        if max_pos > 0:
-            eff_len = max_pos
+                    mins.append(int(p.min()))
+                    maxs.append(int(p.max()))
+        if maxs:
+            min_pos_obs = min(mins)
+            max_pos_obs = max(maxs)
+            # For tiled sub-libraries starting well past residue 1 (e.g. RET_SB2 335..664, F8_MAVE2 1052..1255),
+            # compute theoretical missense denominator across the assayed tile span rather than 1..max_pos.
+            if min_pos_obs > 15 and max_pos_obs >= min_pos_obs:
+                eff_len = max_pos_obs - min_pos_obs + 1
+            else:
+                eff_len = max_pos_obs
             inferred = True
 
     if eff_len is not None and eff_len > 0:
@@ -115,9 +126,18 @@ def compute_variant_recovery(
             .dropna()
             .nunique()
         )
+        length_src = "configured"
+        if inferred:
+            length_src = (
+                "inferred_tile_span"
+                if (min_pos_obs is not None and min_pos_obs > 15)
+                else "inferred_from_lut_max_pos"
+            )
         rec["theoretical_missense"] = {
             "protein_length": int(eff_len),
-            "length_source": "inferred_from_lut_max_pos" if inferred else "configured",
+            "assayed_min_pos": min_pos_obs,
+            "assayed_max_pos": max_pos_obs,
+            "length_source": length_src,
             "scored_missense": n_miss,
             "possible_missense_19xL": possible,
             "fraction_of_theoretical": round(n_miss / possible, 4),
@@ -178,6 +198,51 @@ def bundle_upstream_qc(
     return bundled
 
 
+def detect_outlier_replicates(
+    rep_corrs: dict[str, dict[str, Any]],
+    rep_ids: list[int],
+    *,
+    r_threshold: float = 0.45,
+    r_margin: float = 0.20,
+) -> list[int]:
+    """Flag severely degraded replicate(s) when >=3 replicates are present.
+
+    A replicate k is flagged if its mean pairwise Pearson r with all other replicates is
+    < r_threshold AND at least r_margin lower than the mean pairwise r among the remaining replicates.
+    """
+    if len(rep_ids) < 3 or not rep_corrs:
+        return []
+    pair_r: dict[tuple[int, int], float] = {}
+    for pair_key, stats_d in rep_corrs.items():
+        if not isinstance(stats_d, dict):
+            continue
+        r_val = stats_d.get("pearson_r")
+        if r_val is None or not np.isfinite(float(r_val)):
+            continue
+        parts = pair_key.replace("rep", "").split("_vs_")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            a, b = int(parts[0]), int(parts[1])
+            pair_r[(a, b)] = float(r_val)
+            pair_r[(b, a)] = float(r_val)
+
+    flagged: list[int] = []
+    for rep in rep_ids:
+        with_r = [pair_r[(rep, o)] for o in rep_ids if o != rep and (rep, o) in pair_r]
+        others = [o for o in rep_ids if o != rep]
+        without_r = [
+            pair_r[(others[i], others[j])]
+            for i in range(len(others))
+            for j in range(i + 1, len(others))
+            if (others[i], others[j]) in pair_r
+        ]
+        if with_r and without_r:
+            m_with = float(np.mean(with_r))
+            m_without = float(np.mean(without_r))
+            if m_with < r_threshold and (m_without - m_with) >= r_margin:
+                flagged.append(rep)
+    return sorted(flagged)
+
+
 def generate_cell_qc(
     qc_dir: Path,
     *,
@@ -201,6 +266,7 @@ def generate_cell_qc(
     qc_dir.mkdir(parents=True, exist_ok=True)
 
     rep_corrs = compute_replicate_correlations(variant_df, rep_ids, "score")
+    flagged_outlier_reps = detect_outlier_replicates(rep_corrs, rep_ids)
     recovery = compute_variant_recovery(variant_df, lut_variants_df, protein_length=protein_length)
     upstream = bundle_upstream_qc(
         qc_dir, library=library, map_path=map_path, library_build_qc=library_build_qc
@@ -251,6 +317,7 @@ def generate_cell_qc(
         "variant_recovery": recovery,
         "depth_stats": depth_stats,
         "replicate_correlations": rep_corrs,
+        "flagged_outlier_replicates": flagged_outlier_reps,
         "upstream_qc": upstream,
         "samples": sample_qcs,
         **cell_summary,
@@ -614,6 +681,18 @@ def generate_cell_qc(
         for title, b64 in plots
     )
 
+    outlier_banner = ""
+    if flagged_outlier_reps:
+        reps_s = ", ".join(str(r) for r in flagged_outlier_reps)
+        outlier_banner = (
+            f"<div style='background:#fffbeb;border:1px solid #f59e0b;border-left:4px solid #d97706;"
+            f"border-radius:6px;padding:12px 14px;margin:14px 0;color:#78350f;'>"
+            f"<strong>Outlier Replicate Detected (Rep {html.escape(reps_s)}):</strong> "
+            f"Mean pairwise Pearson r is markedly lower than the remaining replicates. "
+            f"To produce a clean dataset of record, add <code>exclude_replicates: {{{html.escape(cell_name)}: [{html.escape(reps_s)}]}}"
+            f"</code> to <code>config.yaml</code> and re-run <code>seqtoscore score</code> (~5s from Stage 1 cache).</div>"
+        )
+
     doc = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -635,6 +714,7 @@ def generate_cell_qc(
 </head>
 <body>
   <h1>seqtoscore QC Report: {html.escape(cell_name)}</h1>
+  {outlier_banner}
   <div class="cards">
     <div class="card"><div class="k">Scored Variants</div><div class="v">{len(variant_df):,}</div></div>
     <div class="card"><div class="k">LUT Recovery</div><div class="v">{lut_pct_str}</div></div>

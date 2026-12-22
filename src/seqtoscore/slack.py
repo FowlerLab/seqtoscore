@@ -339,10 +339,20 @@ def _load_workspace_metrics(workspace: Path) -> dict[str, Any]:
             cats = s.get("variant_categories") or {}
             std_meta = s.get("standard_curve") or {}
             dropped_reps = s.get("dropped_incomplete_replicates") or []
+            flagged_outliers = s.get("flagged_outlier_replicates") or []
+            excluded_reps = s.get("excluded_replicates") or []
 
             warnings: list[str] = []
             if dropped_reps:
                 warnings.append(f"dropped {len(dropped_reps)} incomplete rep(s)")
+            if flagged_outliers:
+                warnings.append(
+                    f"outlier rep(s) {','.join(str(r) for r in flagged_outliers)}"
+                )
+            if excluded_reps:
+                warnings.append(
+                    f"excluded rep(s) {','.join(str(r) for r in excluded_reps)}"
+                )
             if map_pct is not None and map_pct < 50.0:
                 warnings.append(f"low map rate ({map_pct:.1f}%)")
             if pr_vals and min(pr_vals) < 0.65:

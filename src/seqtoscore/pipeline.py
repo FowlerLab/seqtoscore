@@ -63,13 +63,15 @@ def _expand_cells(
 def _assemble_cell_barcode_table(
     library: str,
     assay: str,
+    condition: str,
+    cell_name: str,
     entries: list[SampleEntry],
     registry: BarcodeRegistry,
     cfg: PipelineConfig,
     cache_dir: Path,
     *,
     log_fn=print,
-) -> tuple[pd.DataFrame, list[int], list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[pd.DataFrame, list[int], list[str], list[dict[str, Any]], list[dict[str, Any]], list[int]]:
     """Combine cached per-sample counts into one wide barcode table for a cell.
 
     Handles:
@@ -149,6 +151,21 @@ def _assemble_cell_barcode_table(
             )
         rep_ids = valid_reps
 
+    # Apply explicit replicate exclusions configured in config.yaml (e.g. failed/degraded rep)
+    excl_req = cfg.excluded_replicates_for(library, assay, condition, cell_name)
+    excluded_reps = [r for r in rep_ids if r in excl_req]
+    if excluded_reps:
+        remaining = [r for r in rep_ids if r not in excl_req]
+        if not remaining:
+            raise ValueError(
+                f"All replicates ({rep_ids}) were excluded for cell {cell_name!r} via exclude_replicates."
+            )
+        log_fn(
+            f"  [INFO] {library}/{assay}/{condition}: excluding replicate(s) {excluded_reps} "
+            f"per config.exclude_replicates (keeping {remaining})"
+        )
+        rep_ids = remaining
+
     valid_rep_set = set(rep_ids)
 
     # Resolve unresolved vs. softfilter-resolved collisions from the live registry so
@@ -218,7 +235,7 @@ def _assemble_cell_barcode_table(
         raise ValueError(f"No mapped barcodes found for cell ({library}, {assay})")
 
     # Canonicalize unique (source, raw_variant) pairs once via lookup cache
-    offset = cfg.position_offsets.get(library, cfg.position_offsets.get(f"{library}:{assay}", 0))
+    offset, min_pos = cfg.position_offset_for(library, assay)
     id_cache: dict[tuple[str, str], Any] = {}
     records: list[dict[str, Any]] = []
     for bc in all_bcs:
@@ -227,7 +244,7 @@ def _assemble_cell_barcode_table(
         cv = id_cache.get(ckey)
         if cv is None:
             cv = canonicalize_variant(
-                raw_var, source=src, offset=offset, mode=cfg.identity_mode
+                raw_var, source=src, offset=offset, min_pos=min_pos, mode=cfg.identity_mode
             )
             id_cache[ckey] = cv
         rec: dict[str, Any] = {
@@ -250,7 +267,7 @@ def _assemble_cell_barcode_table(
         records.append(rec)
 
     bc_df = pd.DataFrame(records)
-    return bc_df, rep_ids, channels, sample_qcs, dropped_incomplete
+    return bc_df, rep_ids, channels, sample_qcs, dropped_incomplete, excluded_reps
 
 
 def _canonicalize_lut_variants(
@@ -263,11 +280,13 @@ def _canonicalize_lut_variants(
     if library not in registry.library_maps:
         return None
     df = registry.library_maps[library]
-    offset = cfg.position_offsets.get(library, cfg.position_offsets.get(f"{library}:{assay}", 0))
+    offset, min_pos = cfg.position_offset_for(library, assay)
     rows = []
     seen_vars: set[str] = set()
     for raw_var in df["raw_variant"].unique():
-        cv = canonicalize_variant(raw_var, source="library", offset=offset, mode=cfg.identity_mode)
+        cv = canonicalize_variant(
+            raw_var, source="library", offset=offset, min_pos=min_pos, mode=cfg.identity_mode
+        )
         if cv.variant in seen_vars:
             continue
         seen_vars.add(cv.variant)
@@ -303,8 +322,8 @@ def score_cell(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     assay_cfg = cfg.get_assay_config(assay)
-    bc_df, rep_ids, channels, sample_qcs, dropped_incomplete = _assemble_cell_barcode_table(
-        library, assay, entries, registry, cfg, cache_dir, log_fn=log_fn
+    bc_df, rep_ids, channels, sample_qcs, dropped_incomplete, excluded_reps = _assemble_cell_barcode_table(
+        library, assay, condition, cell_name, entries, registry, cfg, cache_dir, log_fn=log_fn
     )
 
     # 1. Core scoring (pluggable Scorer)
@@ -514,6 +533,7 @@ def score_cell(
         "assay": assay,
         "condition": condition,
         "rep_ids": rep_ids,
+        "excluded_replicates": excluded_reps,
         "dropped_incomplete_replicates": dropped_incomplete,
         "channels": channels,
         "min_count": cfg.filters.min_count,

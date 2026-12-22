@@ -65,16 +65,20 @@ def _hgvs_token(wt: str, pos: int, mut: str) -> str:
     return f"{AA3[wt]}{pos}{AA3[mut]}"
 
 
-def _hgvs_part(part: str, offset: int = 0) -> str | None:
+def _shift_pos(pos: int, offset: int, min_pos: int = 1) -> int:
+    return pos + offset if (offset and pos >= min_pos) else pos
+
+
+def _hgvs_part(part: str, offset: int = 0, min_pos: int = 1) -> str | None:
     t = _tok(part)
     if t:
-        return _hgvs_token(t[0], t[1] + offset, t[2])
+        return _hgvs_token(t[0], _shift_pos(t[1], offset, min_pos), t[2])
     m = FS_TOKEN_RE.match(part)
     if m:
-        return f"{AA3[m.group(1)]}{int(m.group(2)) + offset}fs"
+        return f"{AA3[m.group(1)]}{_shift_pos(int(m.group(2)), offset, min_pos)}fs"
     m = INSERTION_RE.match(part)
     if m:
-        wt, pos, ins = m.group(1), int(m.group(2)) + offset, m.group(3)
+        wt, pos, ins = m.group(1), _shift_pos(int(m.group(2)), offset, min_pos), m.group(3)
         return f"{AA3[wt]}{pos}delins{''.join(AA3[c] for c in ins)}"
     return None
 
@@ -157,6 +161,7 @@ def canonicalize_variant(
     *,
     source: str = "library",
     offset: int = 0,
+    min_pos: int = 1,
     mode: str = "canonical_protein",
 ) -> CanonicalVariant:
     """Turn a raw map variant string into a CanonicalVariant."""
@@ -187,37 +192,37 @@ def canonicalize_variant(
         return CanonicalVariant(spec[1], None, mut_type, cat, None, None, None)
     if kind == "sub":
         _, wt, pos, mut = spec
-        p = pos + offset
+        p = _shift_pos(pos, offset, min_pos)
         return CanonicalVariant(
             f"{wt}{p}{mut}", f"p.{_hgvs_token(wt, p, mut)}", mut_type, cat, wt, mut, p
         )
     if kind == "syn":
         _, wt, pos = spec
-        p = pos + offset
+        p = _shift_pos(pos, offset, min_pos)
         return CanonicalVariant(
             f"{wt}{p}{wt}", f"p.{AA3[wt]}{p}=", mut_type, cat, wt, wt, p
         )
     if kind == "del":
         _, wt, pos = spec
-        p = pos + offset
+        p = _shift_pos(pos, offset, min_pos)
         return CanonicalVariant(
             f"{wt}{p}-", f"p.{AA3[wt]}{p}del", mut_type, cat, wt, "-", p
         )
     if kind == "nonsense":
         _, wt, pos = spec
-        p = pos + offset
+        p = _shift_pos(pos, offset, min_pos)
         return CanonicalVariant(
             f"{wt}{p}*", f"p.{AA3[wt]}{p}Ter", mut_type, cat, wt, "*", p
         )
     if kind == "fs":
         _, wt, pos = spec
-        p = pos + offset
+        p = _shift_pos(pos, offset, min_pos)
         return CanonicalVariant(
             f"{wt}{p}fs", f"p.{AA3[wt]}{p}fs", mut_type, cat, wt, "fs", p
         )
     if kind == "delins2":
         _, x, n, z, m_pos, y = spec
-        p1, p2 = n + offset, m_pos + offset
+        p1, p2 = _shift_pos(n, offset, min_pos), _shift_pos(m_pos, offset, min_pos)
         return CanonicalVariant(
             f"{x}{p1}_{z}{p2}delins{y}",
             f"p.{AA3[x]}{p1}_{AA3[z]}{p2}delins{AA3[y]}",
@@ -229,7 +234,7 @@ def canonicalize_variant(
         )
     if kind == "del2":
         _, a, n, b, m_pos = spec
-        p1, p2 = n + offset, m_pos + offset
+        p1, p2 = _shift_pos(n, offset, min_pos), _shift_pos(m_pos, offset, min_pos)
         return CanonicalVariant(
             f"{a}{p1}_{b}{p2}del",
             f"p.{AA3[a]}{p1}_{AA3[b]}{p2}del",
@@ -241,11 +246,11 @@ def canonicalize_variant(
         )
     if kind == "multi":
         toks = spec[1]
-        ident = "|".join(f"{wt}{pos + offset}{mut}" for wt, pos, mut in toks)
-        hgvs = "p.[" + ";".join(_hgvs_token(wt, pos + offset, mut) for wt, pos, mut in toks) + "]"
+        ident = "|".join(f"{wt}{_shift_pos(pos, offset, min_pos)}{mut}" for wt, pos, mut in toks)
+        hgvs = "p.[" + ";".join(_hgvs_token(wt, _shift_pos(pos, offset, min_pos), mut) for wt, pos, mut in toks) + "]"
         first = sorted(toks, key=lambda t: t[1])[0]
         return CanonicalVariant(
-            ident, hgvs, mut_type, cat, first[0], "multi", first[1] + offset
+            ident, hgvs, mut_type, cat, first[0], "multi", _shift_pos(first[1], offset, min_pos)
         )
 
     # kind == "raw"
@@ -255,7 +260,7 @@ def canonicalize_variant(
     if raw_val == "unknown_genotype":
         return CanonicalVariant("unknown_genotype", None, "unknown", "unknown", None, None, None)
 
-    parts_hgvs = [_hgvs_part(q, offset) for q in raw_val.split("|")]
+    parts_hgvs = [_hgvs_part(q, offset, min_pos) for q in raw_val.split("|")]
     hgvs_val = (
         (f"p.[{';'.join(parts_hgvs)}]" if len(parts_hgvs) > 1 else f"p.{parts_hgvs[0]}")
         if all(parts_hgvs)
@@ -263,5 +268,5 @@ def canonicalize_variant(
     )
     m = re.match(r"^([A-Z*])(\d+)", raw_val)
     wt_aa = m.group(1) if m else None
-    pos_val = int(m.group(2)) + offset if m else None
+    pos_val = _shift_pos(int(m.group(2)), offset, min_pos) if m else None
     return CanonicalVariant(raw_val, hgvs_val, mut_type, cat, wt_aa, "complex" if m else None, pos_val)

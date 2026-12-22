@@ -30,13 +30,16 @@ def _utc_now_iso() -> str:
 
 
 def _atomic_write_shared(path: Path, text: str) -> None:
-    """Write atomically with user+PID-scoped temp file and group-readable/writable 0o664 mode.
+    """Write atomically with user+host+PID+nonce temp file and group-readable/writable 0o664 mode.
 
-    Safe for concurrent multi-user writes on shared NFS directories (requires group write on parent dir).
+    Safe for concurrent multi-user writes across SGE compute nodes on shared NFS directories.
     """
+    import secrets
+
     path.parent.mkdir(parents=True, exist_ok=True)
     user = re.sub(r"[^A-Za-z0-9._-]+", "_", getpass.getuser() or "user")
-    tmp = path.parent / f".{path.name}.tmp.{user}.{os.getpid()}"
+    host = re.sub(r"[^A-Za-z0-9._-]+", "_", socket.gethostname().split(".")[0] or "host")
+    tmp = path.parent / f".{path.name}.tmp.{user}.{host}.{os.getpid()}.{secrets.token_hex(4)}"
     tmp.write_text(text, encoding="utf-8")
     try:
         os.chmod(tmp, 0o664)
@@ -521,6 +524,7 @@ CATALOG_COLUMNS = [
     "owner",
     "date",
     "assay_class",
+    "cell_name",
     "library",
     "assay",
     "condition",
@@ -694,9 +698,18 @@ def build_catalog(
     out_dir = Path(output_dir).resolve() if output_dir is not None else root
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    prov_files = sorted(
-        p for p in root.rglob(PROVENANCE_FILENAME) if not any(part.startswith(".") for part in p.relative_to(root).parts)
-    )
+    # Depth-bounded scan skips SUBASSEMBLY/, ASSEMBLED_DATASETS/, counts/, sge_logs/
+    skip_top = {"subassembly", "assembled_datasets", "legacy_luts"}
+    cand_files: set[Path] = set()
+    for pattern in (PROVENANCE_FILENAME, f"*/{PROVENANCE_FILENAME}", f"*/*/{PROVENANCE_FILENAME}"):
+        for p in root.glob(pattern):
+            rel_parts = p.relative_to(root).parts
+            if any(part.startswith(".") for part in rel_parts):
+                continue
+            if rel_parts and rel_parts[0].lower() in skip_top:
+                continue
+            cand_files.add(p)
+    prov_files = sorted(cand_files)
 
     rows: list[dict[str, Any]] = []
     skipped: list[str] = []
@@ -708,8 +721,11 @@ def build_catalog(
             skipped.append(f"{pfile}: {exc}")
             continue
 
-        exp = prov.get("experiment") or {}
         sw = prov.get("software") or {}
+        sw_name = str(sw.get("name") or "").strip().lower()
+        if sw_name and sw_name not in {"seqtoscore", "seqtoscore-lite"}:
+            continue
+        exp = prov.get("experiment") or {}
         inp = prov.get("inputs") or {}
         ws_dir = pfile.parent
         try:
@@ -739,6 +755,7 @@ def build_catalog(
                     "owner": exp.get("owner", exp.get("user", "")),
                     "date": exp.get("date", ""),
                     "assay_class": exp.get("assay_class", ""),
+                    "cell_name": c.get("cell", ""),
                     "library": c.get("library", ""),
                     "assay": c.get("assay", ""),
                     "condition": c.get("condition", ""),

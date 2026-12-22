@@ -1751,6 +1751,85 @@ def test_bclconvert_demux_subdir_and_custom_pipeline_notes(tmp_path: Path) -> No
     assert rows_sub[0]["run_id"] == "261217_VH00123_45_AACDEFGM5"
 
 
+def test_position_offset_min_pos_and_outlier_rep_detection(tmp_path: Path) -> None:
+    """Verify internal-deletion min_pos coordinate shifting, outlier-rep detection, and catalog guards."""
+    from seqtoscore.config import PipelineConfig, load_config, save_config
+    from seqtoscore.identity import canonicalize_variant
+    from seqtoscore.provenance import build_catalog
+    from seqtoscore.qc import compute_variant_recovery, detect_outlier_replicates
+
+    # Internal-deletion BDD-F8 construct: pre-986 stays unshifted, >=986 shifts by +681
+    cv_pre = canonicalize_variant("Q2fs", offset=681, min_pos=986)
+    assert cv_pre.variant == "Q2fs" and cv_pre.position == 2
+    cv_bdom = canonicalize_variant("P839A", offset=681, min_pos=986)
+    assert cv_bdom.variant == "P839A" and cv_bdom.position == 839
+    cv_a3 = canonicalize_variant("S1052A", offset=681, min_pos=986)
+    assert cv_a3.variant == "S1733A" and cv_a3.hgvs_p == "p.Ser1733Ala" and cv_a3.position == 1733
+    cv_di = canonicalize_variant("H1054L|V1055-", offset=681, min_pos=986)
+    assert cv_di.variant == "H1735_V1736delinsL" and cv_di.hgvs_p == "p.His1735_Val1736delinsLeu"
+    cv_multi = canonicalize_variant("A10V|G1079C", offset=681, min_pos=986)
+    assert cv_multi.variant == "A10V|G1760C" and cv_multi.hgvs_p == "p.[Ala10Val;Gly1760Cys]"
+
+    # Config round-trip for exclude_replicates and position_offset_min_pos
+    cfg = PipelineConfig(
+        position_offsets={"F8_MAVE2": 681},
+        position_offset_min_pos={"F8_MAVE2": 986},
+        exclude_replicates={"ETV6__labelseq_abundance__No_treatment": [3]},
+    )
+    cfg_p = tmp_path / "config.yaml"
+    save_config(cfg, cfg_p)
+    loaded = load_config(cfg_p)
+    assert loaded.position_offset_for("F8_MAVE2") == (681, 986)
+    assert loaded.excluded_replicates_for(
+        "ETV6", "labelseq_abundance", "No_treatment", "ETV6__labelseq_abundance__No_treatment"
+    ) == {3}
+    assert loaded.excluded_replicates_for("SUFU", "labelseq_abundance", "No_treatment", "SUFU__labelseq_abundance__No_treatment") == set()
+
+    # Outlier replicate detection (matches ETV6 Rep 3 failure pattern)
+    rep_corrs = {
+        "rep1_vs_rep2": {"pearson_r": 0.747, "spearman_rho": 0.592, "n": 8504},
+        "rep1_vs_rep3": {"pearson_r": 0.246, "spearman_rho": 0.253, "n": 6902},
+        "rep2_vs_rep3": {"pearson_r": 0.251, "spearman_rho": 0.264, "n": 6902},
+    }
+    assert detect_outlier_replicates(rep_corrs, [1, 2, 3]) == [3]
+    assert detect_outlier_replicates({"rep1_vs_rep2": {"pearson_r": 0.20, "n": 500}}, [1, 2]) == []
+
+    # Tiled theoretical missense uses assayed span when min_pos > 15
+    tile_df = pd.DataFrame(
+        [
+            {"variant": f"A{p}V", "variant_category": "missense", "position": p}
+            for p in range(1052, 1072)
+        ]
+    )
+    rec = compute_variant_recovery(tile_df, None)
+    assert rec["theoretical_missense"]["protein_length"] == 20
+    assert rec["theoretical_missense"]["length_source"] == "inferred_tile_span"
+
+    # build_catalog skips ASSEMBLED_DATASETS/ and non-seqtoscore provenance.json
+    out_root = tmp_path / "pipeline_outputs"
+    (out_root / "LABELSEQ" / "20261218_dfowler_ETV6").mkdir(parents=True)
+    (out_root / "LABELSEQ" / "20261218_dfowler_ETV6" / "provenance.json").write_text(
+        json.dumps({
+            "software": {"name": "seqtoscore", "version": "0.2.0"},
+            "experiment": {"id": "20261218_dfowler_ETV6", "owner": "dfowler", "date": "20261218", "assay_class": "LABELSEQ", "status": "active"},
+            "inputs": {},
+            "cells": [{"cell": "ETV6__labelseq_abundance__No_treatment", "library": "ETV6", "assay": "labelseq_abundance", "condition": "No_treatment", "n_reps": 2, "n_variants_scored": 8504}],
+        }),
+        encoding="utf-8",
+    )
+    (out_root / "ASSEMBLED_DATASETS" / "ETV6").mkdir(parents=True)
+    (out_root / "ASSEMBLED_DATASETS" / "ETV6" / "provenance.json").write_text(
+        json.dumps({"software": {"name": "dms_basic_analysis"}, "experiment": {"id": "FAKE"}, "cells": [{"cell": "X"}]}),
+        encoding="utf-8",
+    )
+    cat = build_catalog(out_root)
+    assert cat["n_cells"] == 1
+    cat_df = pd.read_csv(out_root / "experiments.tsv", sep="\t")
+    assert "cell_name" in cat_df.columns
+    assert cat_df.iloc[0]["cell_name"] == "ETV6__labelseq_abundance__No_treatment"
+
+
+
 
 
 

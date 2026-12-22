@@ -312,6 +312,8 @@ class PipelineConfig:
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     assays: dict[str, AssayConfig] = field(default_factory=dict)
     position_offsets: dict[str, int] = field(default_factory=dict)
+    position_offset_min_pos: dict[str, int] = field(default_factory=dict)
+    exclude_replicates: dict[str, list[int]] = field(default_factory=dict)
     cterm_tagged_libraries: list[str] = field(default_factory=list)
     protein_lengths: dict[str, int] = field(default_factory=dict)
     maps: dict[str, str] = field(default_factory=dict)
@@ -355,8 +357,59 @@ class PipelineConfig:
     def is_cterm_tagged(self, library: str) -> bool:
         return library.lower() in {x.lower() for x in self.cterm_tagged_libraries}
 
+    def position_offset_for(self, library: str, assay: str = "") -> tuple[int, int]:
+        """Return (offset, min_pos) for a library/assay (min_pos defaults to 1)."""
+        offset = self.position_offsets.get(
+            library, self.position_offsets.get(f"{library}:{assay}", 0)
+        )
+        min_pos = self.position_offset_min_pos.get(
+            library, self.position_offset_min_pos.get(f"{library}:{assay}", 1)
+        )
+        return int(offset), int(min_pos)
+
+    def excluded_replicates_for(
+        self,
+        library: str,
+        assay: str = "",
+        condition: str = "",
+        cell_name: str = "",
+    ) -> set[int]:
+        """Return replicate IDs explicitly excluded for a cell/library via config.yaml."""
+        out: set[int] = set()
+        if not self.exclude_replicates:
+            return out
+        cands = {
+            "*",
+            library.lower(),
+            f"{library}:{assay}".lower(),
+            f"{library}:{assay}:{condition}".lower(),
+            cell_name.lower(),
+        }
+        for key, reps in self.exclude_replicates.items():
+            if str(key).strip().lower() in cands:
+                for r in reps:
+                    out.add(int(r))
+        return out
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _parse_exclude_replicates(raw_val: Any) -> dict[str, list[int]]:
+    """Accept either `[3]` (global wildcard '*') or `{cell_or_lib: [3, ...]}`."""
+    if not raw_val:
+        return {}
+    if isinstance(raw_val, (list, tuple)):
+        return {"*": [int(x) for x in raw_val]}
+    if isinstance(raw_val, dict):
+        out: dict[str, list[int]] = {}
+        for k, v in raw_val.items():
+            if isinstance(v, (list, tuple)):
+                out[str(k)] = [int(x) for x in v]
+            elif v is not None:
+                out[str(k)] = [int(v)]
+        return out
+    raise ValueError(f"exclude_replicates must be a list or mapping, got {type(raw_val).__name__}")
 
 
 def load_config(path: Path | None) -> PipelineConfig:
@@ -382,6 +435,10 @@ def load_config(path: Path | None) -> PipelineConfig:
         position_offsets={
             str(k): int(v) for k, v in (raw.get("position_offsets") or {}).items()
         },
+        position_offset_min_pos={
+            str(k): int(v) for k, v in (raw.get("position_offset_min_pos") or {}).items()
+        },
+        exclude_replicates=_parse_exclude_replicates(raw.get("exclude_replicates")),
         cterm_tagged_libraries=[str(x) for x in (raw.get("cterm_tagged_libraries") or [])],
         protein_lengths={
             str(k): int(v) for k, v in (raw.get("protein_lengths") or {}).items()
