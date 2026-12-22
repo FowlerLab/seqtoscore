@@ -202,10 +202,36 @@ def _guess_metadata_from_sample_name(name: str) -> tuple[str, str, int, str]:
 
 
 _PIPELINE_NOTES_COLS = ("pipeline_notes", "custom_pipeline_notes")
+_ANNOTATED_SHEET_COLS = (
+    "pipeline_notes",
+    "custom_pipeline_notes",
+    "assay",
+    "custom_assay",
+    "extra_notes",
+    "custom_extra_notes",
+    "channel_bin",
+    "custom_channel_bin",
+)
+_I7_INDEX_COLS = ("index", "index1", "i7_index", "index_1")
+_I5_INDEX_COLS = ("index2", "i5_index", "index_2")
+_INDEX_DNA_RE = re.compile(r"^[ACGTN]+$", re.IGNORECASE)
+
+
+def _find_col(header: list[str], names: tuple[str, ...]) -> int | None:
+    for name in names:
+        if name in header:
+            return header.index(name)
+    return None
+
+
+def _cell(row: list[str], col: int | None) -> str:
+    if col is None or col >= len(row):
+        return ""
+    return row[col].strip()
 
 
 def _sheet_has_pipeline_notes(path: Path) -> bool:
-    """Return True if a CSV/TSV sample sheet header contains a `pipeline_notes` or `custom_pipeline_notes` column."""
+    """Return True if a CSV/TSV sample sheet header contains `pipeline_notes` or split metadata columns."""
     delim = "\t" if path.suffix.lower() in (".tsv", ".txt") else ","
     try:
         with path.open("r", encoding="utf-8-sig", newline="") as fh:
@@ -214,7 +240,7 @@ def _sheet_has_pipeline_notes(path: Path) -> bool:
                     break
                 norm = [c.strip().lower() for c in row]
                 if "sample_id" in norm or "sample_name" in norm or "sample name" in norm:
-                    return any(col in norm for col in _PIPELINE_NOTES_COLS)
+                    return any(col in norm for col in _ANNOTATED_SHEET_COLS)
     except Exception:
         return False
     return False
@@ -331,14 +357,21 @@ def import_pooling_sheet(
         if "sample_name" in header
         else header.index("sample name")
     )
-    proj_col = (
-        header.index("sample_project")
-        if "sample_project" in header
-        else header.index("custom_sample_project")
-        if "custom_sample_project" in header
-        else None
-    )
-    notes_col = next((header.index(col) for col in _PIPELINE_NOTES_COLS if col in header), None)
+    proj_col = _find_col(header, ("sample_project", "custom_sample_project"))
+    notes_col = _find_col(header, _PIPELINE_NOTES_COLS)
+    assay_col = _find_col(header, ("assay", "custom_assay"))
+    pipeline_col = _find_col(header, ("pipeline", "custom_pipeline"))
+    library_col = _find_col(header, ("library", "custom_library"))
+    cond_col = _find_col(header, ("condition", "custom_condition"))
+    ch_bin_col = _find_col(header, ("channel_bin", "channel_or_bin", "channel/bin", "custom_channel_bin"))
+    ch_col = _find_col(header, ("channel", "custom_channel"))
+    bin_col = _find_col(header, ("bin", "custom_bin"))
+    tp_col = _find_col(header, ("timepoint", "custom_timepoint"))
+    rep_col = _find_col(header, ("rep", "replicate", "custom_rep"))
+    extra_col = _find_col(header, ("extra_notes", "custom_extra_notes"))
+    i7_col = _find_col(header, _I7_INDEX_COLS)
+    i5_col = _find_col(header, _I5_INDEX_COLS)
+    has_index_cols = i7_col is not None or i5_col is not None
 
     fastqs: list[Path] = []
     if fastq_dir is not None and fastq_dir.exists():
@@ -351,20 +384,79 @@ def import_pooling_sheet(
     rid = run_id or sanitize_key(p.stem)
     out_rows: list[dict[str, str]] = []
 
+    def _apply_kv(
+        kv: dict[str, str],
+        lib_v: str,
+        assay_v: str,
+        cond_v: str,
+        ch_v: str,
+        rep_v: int,
+        mm_v: str,
+        lib_set_v: bool,
+    ) -> tuple[str, str, str, str, int, str, bool]:
+        if "library" in kv:
+            lib_v = kv["library"].replace("+", ";")
+            lib_set_v = True
+        if "assay" in kv:
+            assay_v = kv["assay"]
+        if "condition" in kv:
+            cond_v = kv["condition"]
+        if "channel" in kv:
+            ch_v = kv["channel"]
+        elif "bin" in kv:
+            ch_v = kv["bin"]
+        elif "timepoint" in kv:
+            ch_v = kv["timepoint"]
+        if "rep" in kv or "replicate" in kv:
+            rep_s = kv.get("rep") or kv.get("replicate", "")
+            if rep_s.isdigit():
+                rep_v = int(rep_s)
+        if "merge_mode" in kv and kv["merge_mode"].lower() in ("sum", "separate_rep"):
+            mm_v = kv["merge_mode"].lower()
+        elif "repeat_of" in kv:
+            mm_v = "separate_rep"
+        elif "reseq_of" in kv:
+            mm_v = "sum"
+        return lib_v, assay_v, cond_v, ch_v, rep_v, mm_v, lib_set_v
+
     for row in raw_rows[header_idx + 1 :]:
+        first_non_empty = next((c.strip() for c in row if c.strip()), "")
+        if first_non_empty.startswith("[") and first_non_empty.endswith("]"):
+            break
         if len(row) <= id_col:
             continue
         raw_name = row[id_col].strip()
         if not raw_name or raw_name.lower().startswith("phix"):
             continue
-        proj = row[proj_col].strip() if proj_col is not None and proj_col < len(row) else ""
-        notes_raw = row[notes_col].strip() if notes_col is not None and notes_col < len(row) else ""
-        notes = parse_pipeline_notes(notes_raw)
-        if project_filter and project_filter.lower() not in (raw_name + " " + proj + " " + notes_raw).lower():
+        if has_index_cols:
+            i7_val = _cell(row, i7_col)
+            i5_val = _cell(row, i5_col)
+            if (not i7_val and not i5_val) or (
+                (i7_val and not _INDEX_DNA_RE.match(i7_val))
+                and (not i5_val or not _INDEX_DNA_RE.match(i5_val))
+            ):
+                continue
+
+        proj = _cell(row, proj_col)
+        notes_raw = _cell(row, notes_col)
+        assay_val = _cell(row, assay_col)
+        pipeline_val = _cell(row, pipeline_col)
+        lib_val = _cell(row, library_col)
+        cond_val = _cell(row, cond_col)
+        ch_val = _cell(row, ch_bin_col) or _cell(row, ch_col) or _cell(row, bin_col) or _cell(row, tp_col)
+        rep_val = _cell(row, rep_col)
+        extra_raw = _cell(row, extra_col)
+
+        search_blob = " ".join(
+            [raw_name, proj, notes_raw, assay_val, pipeline_val, lib_val, cond_val, ch_val, rep_val, extra_raw]
+        ).lower()
+        if project_filter and project_filter.lower() not in search_blob:
             continue
 
+        # 1. Filename heuristics
         assay, channel, rep, cond = _guess_metadata_from_sample_name(raw_name)
         lib = default_library
+        lib_explicit = False
         merge_mode = "sum"
 
         if _REPEAT_TAG_RE.search(raw_name):
@@ -372,27 +464,35 @@ def import_pooling_sheet(
         elif _RESEQ_TAG_RE.search(raw_name):
             merge_mode = "sum"
 
+        # 2. Legacy / assembled pipeline_notes key=value pairs
+        notes = parse_pipeline_notes(notes_raw)
         if notes:
-            if "library" in notes:
-                lib = notes["library"].replace("+", ";")
-            if "assay" in notes:
-                assay = notes["assay"]
-            if "condition" in notes:
-                cond = notes["condition"]
-            if "channel" in notes:
-                channel = notes["channel"]
-            elif "bin" in notes:
-                channel = notes["bin"]
-            if "rep" in notes or "replicate" in notes:
-                rep_s = notes.get("rep") or notes.get("replicate", "")
-                if rep_s.isdigit():
-                    rep = int(rep_s)
-            if "merge_mode" in notes and notes["merge_mode"].lower() in ("sum", "separate_rep"):
-                merge_mode = notes["merge_mode"].lower()
-            elif "repeat_of" in notes:
-                merge_mode = "separate_rep"
-            elif "reseq_of" in notes:
-                merge_mode = "sum"
+            lib, assay, cond, channel, rep, merge_mode, lib_explicit = _apply_kv(
+                notes, lib, assay, cond, channel, rep, merge_mode, lib_explicit
+            )
+
+        # 3. Structured split columns (template_bclconvert & bclconvert custom_*)
+        if assay_val:
+            assay = assay_val
+        if lib_val:
+            lib = lib_val.replace("+", ";")
+            lib_explicit = True
+        elif not lib_explicit and proj and any([assay_val, cond_val, ch_val, rep_val]):
+            lib = proj.replace("+", ";")
+            lib_explicit = True
+        if cond_val:
+            cond = cond_val
+        if ch_val:
+            channel = ch_val
+        if rep_val and rep_val.isdigit():
+            rep = int(rep_val)
+
+        # 4. Extra_Notes explicit key=value overrides always win last
+        extra_kv = parse_pipeline_notes(extra_raw)
+        if extra_kv:
+            lib, assay, cond, channel, rep, merge_mode, lib_explicit = _apply_kv(
+                extra_kv, lib, assay, cond, channel, rep, merge_mode, lib_explicit
+            )
 
         clean_prefix = sanitize_key(raw_name).lower()
 

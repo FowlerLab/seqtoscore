@@ -1829,6 +1829,113 @@ def test_position_offset_min_pos_and_outlier_rep_detection(tmp_path: Path) -> No
     assert cat_df.iloc[0]["cell_name"] == "ETV6__labelseq_abundance__No_treatment"
 
 
+def test_import_pooling_sheet_split_template_bclconvert_and_footer_skip(tmp_path: Path):
+    """Verify raw template_bclconvert CSVs, bclconvert v2 SampleSheet.csv, and legacy pipeline_notes parity."""
+    from seqtoscore.sge import _sheet_has_pipeline_notes, find_run_sample_sheet, import_pooling_sheet
+
+    # 1. Raw template_bclconvert Google Sheet CSV export with split columns, PhiX, & footer guide rows
+    raw_gsheet = tmp_path / "gsheet_20261222_P4_50.csv"
+    raw_gsheet.write_text(
+        "Run Calculator,,,Total Reads,400\n"
+        "Sample_ID,Index,Index2,Sample_Project,Assay,Library,Condition,Channel_Bin,Rep,Extra_Notes\n"
+        # labelseq_abundance with blank Library -> falls back to Sample_Project
+        "EGFR_SB1_HSP90i_Flag_1,AAAAAAAA,TTTTTTTT,EGFR_SB1,labelseq_abundance,,HSP90i,Flag,1,\n"
+        # sortseq with Channel_Bin=Q1 + explicit Library
+        "F8_MAVE2_antiA2_Q1_1,CCCCCCCC,GGGGGGGG,F8,sortseq,F8_MAVE2,anti-A2,Q1,1,\n"
+        # growth with Channel_Bin=TP4 + repeat_of in Extra_Notes
+        "GRIN2A_Blocker_TP4_2,ACACACAC,GTGTGTGT,GRIN2A,growth,GRIN2A_lib,BlockerA,TP4,2,repeat_of=20261118\n"
+        # barcode_qc with blank Condition/Channel_Bin/Rep and Extra_Notes
+        "ETV6_Act_prePB,TATATATA,CGCGCGCG,ETV6_Act,barcode_qc,ETV6_Act,,,,stage=pre_pacbio_qc\n"
+        # reseq_of in Extra_Notes + pooled library + -> ;
+        "RET_SB1_DMSO_Halo_1_reseq_20261125,AGTCAGTC,TGACTGAC,RET,labelseq_abundance,RET_SB1+RET_SB2,DMSO,HT,1,reseq_of=20261125\n"
+        # PhiX row + blank spacer + bottom wet-lab guide rows (no indexes)
+        "PhiX,,,Controls,,,,,,\n"
+        ",,,,,,,,,\n"
+        "COLUMN GUIDE - DO NOT EDIT BELOW THIS LINE,,,,,,,,,\n"
+        '"Assay: choose from dropdown (labelseq_abundance, sortseq, growth, barcode_qc)",,,,,,,,,\n'
+        "GuideRow,i7_notes,i5_notes,Notes,,,,,,\n"
+        "Extra_Notes: optional key=value overrides like reseq_of=YYYYMMDD,,,,,,,,,\n",
+        encoding="utf-8",
+    )
+    assert _sheet_has_pipeline_notes(raw_gsheet) is True
+
+    rows_raw = import_pooling_sheet(raw_gsheet, run_id="20261222_P4")
+    assert len(rows_raw) == 5, f"Expected 5 sample rows (no PhiX/footer leaks), got {len(rows_raw)}: {rows_raw}"
+
+    # Row 0: blank Library fell back to Sample_Project
+    assert rows_raw[0]["library"] == "EGFR_SB1"
+    assert rows_raw[0]["assay"] == "labelseq_abundance"
+    assert rows_raw[0]["condition"] == "HSP90i"
+    assert rows_raw[0]["channel"] == "Flag"
+    assert rows_raw[0]["replicate"] == "1"
+    assert rows_raw[0]["merge_mode"] == "sum"
+
+    # Row 1: sortseq Q1
+    assert rows_raw[1]["library"] == "F8_MAVE2"
+    assert rows_raw[1]["assay"] == "sortseq"
+    assert rows_raw[1]["condition"] == "anti-A2"
+    assert rows_raw[1]["channel"] == "Q1"
+    assert rows_raw[1]["replicate"] == "1"
+
+    # Row 2: growth TP4 + repeat_of -> separate_rep
+    assert rows_raw[2]["library"] == "GRIN2A_lib"
+    assert rows_raw[2]["assay"] == "growth"
+    assert rows_raw[2]["condition"] == "BlockerA"
+    assert rows_raw[2]["channel"] == "TP4"
+    assert rows_raw[2]["replicate"] == "2"
+    assert rows_raw[2]["merge_mode"] == "separate_rep"
+
+    # Row 3: barcode_qc
+    assert rows_raw[3]["library"] == "ETV6_Act"
+    assert rows_raw[3]["assay"] == "barcode_qc"
+
+    # Row 4: reseq_of + pooled library + -> ;
+    assert rows_raw[4]["library"] == "RET_SB1;RET_SB2"
+    assert rows_raw[4]["condition"] == "DMSO"
+    assert rows_raw[4]["channel"] == "HT"
+    assert rows_raw[4]["merge_mode"] == "sum"
+
+    # project_filter also searches split column values & Extra_Notes
+    assert len(import_pooling_sheet(raw_gsheet, run_id="20261222_P4", project_filter="pre_pacbio_qc")) == 1
+    assert len(import_pooling_sheet(raw_gsheet, run_id="20261222_P4", project_filter="BlockerA")) == 1
+
+    # 2. bclconvert-rendered v2 SampleSheet.csv carrying both custom_* and custom_pipeline_notes + trailing section
+    demux_dir = tmp_path / "run_v2" / "demux"
+    demux_dir.mkdir(parents=True)
+    v2_sheet = demux_dir / "SampleSheet.csv"
+    v2_sheet.write_text(
+        "[Header]\nFileFormatVersion,2\n\n"
+        "[BCLConvert_Data]\n"
+        "Sample_ID,Index,Index2,Sample_Project,custom_assay,custom_library,custom_condition,custom_channel_bin,custom_rep,custom_extra_notes,custom_pipeline_notes\n"
+        "EGFR_SB1_HSP90i_Flag_1,AAAAAAAA,TTTTTTTT,EGFR_SB1,labelseq_abundance,,HSP90i,Flag,1,,pipeline=labelseq; library=EGFR_SB1; assay=labelseq_abundance; condition=HSP90i; channel=Flag; rep=1\n"
+        "F8_MAVE2_antiA2_Q1_1,CCCCCCCC,GGGGGGGG,F8,sortseq,F8_MAVE2,anti-A2,Q1,1,,pipeline=sortseq; library=F8_MAVE2; assay=sortseq; condition=anti-A2; bin=Q1; rep=1\n"
+        "GRIN2A_Blocker_TP4_2,ACACACAC,GTGTGTGT,GRIN2A,growth,GRIN2A_lib,BlockerA,TP4,2,repeat_of=20261118,pipeline=growth; library=GRIN2A_lib; assay=growth; condition=BlockerA; channel=TP4; rep=2; repeat_of=20261118\n"
+        "ETV6_Act_prePB,TATATATA,CGCGCGCG,ETV6_Act,barcode_qc,ETV6_Act,,,,stage=pre_pacbio_qc,pipeline=barcode_qc; library=ETV6_Act; assay=barcode_qc; stage=pre_pacbio_qc\n"
+        "RET_SB1_DMSO_Halo_1_reseq_20261125,AGTCAGTC,TGACTGAC,RET,labelseq_abundance,RET_SB1+RET_SB2,DMSO,HT,1,reseq_of=20261125,pipeline=labelseq; library=RET_SB1+RET_SB2; assay=labelseq_abundance; condition=DMSO; channel=HT; rep=1; reseq_of=20261125\n"
+        "\n[Cloud_Data]\n"
+        "NotASample,AAAA,TTTT,Ignored,,,,,,,\n",
+        encoding="utf-8",
+    )
+    assert find_run_sample_sheet(tmp_path / "run_v2") == v2_sheet
+    rows_v2 = import_pooling_sheet(v2_sheet, run_id="20261222_P4")
+    assert rows_v2 == rows_raw
+
+    # 3. Backwards compatibility: legacy single-column pipeline_notes (including timepoint= fallback)
+    legacy_sheet = tmp_path / "legacy.csv"
+    legacy_sheet.write_text(
+        "Sample_ID,index,index2,pipeline_notes\n"
+        "GRIN2A_T4_1,AAAA,TTTT,pipeline=growth; library=GRIN2A_lib; assay=growth; condition=BlockerA; timepoint=TP4; rep=1\n",
+        encoding="utf-8",
+    )
+    rows_leg = import_pooling_sheet(legacy_sheet, run_id="20261222_leg")
+    assert len(rows_leg) == 1
+    assert rows_leg[0]["library"] == "GRIN2A_lib"
+    assert rows_leg[0]["assay"] == "growth"
+    assert rows_leg[0]["channel"] == "TP4"
+    assert rows_leg[0]["condition"] == "BlockerA"
+
+
+
 
 
 
