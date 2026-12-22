@@ -13,11 +13,13 @@ import socket
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from seqtoscore import __version__
-from seqtoscore.config import PipelineConfig, SampleEntry
-from seqtoscore.maps import BarcodeRegistry
+
+if TYPE_CHECKING:
+    from seqtoscore.config import PipelineConfig, SampleEntry
+    from seqtoscore.maps import BarcodeRegistry
 
 PROVENANCE_FILENAME = "provenance.json"
 DATE_PREFIX_RE = re.compile(r"^(\d{8})_")
