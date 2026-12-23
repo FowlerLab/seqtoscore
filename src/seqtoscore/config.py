@@ -314,6 +314,7 @@ class PipelineConfig:
     position_offsets: dict[str, int] = field(default_factory=dict)
     position_offset_min_pos: dict[str, int] = field(default_factory=dict)
     exclude_replicates: dict[str, list[int]] = field(default_factory=dict)
+    exclude_replicate_reasons: dict[str, str] = field(default_factory=dict)
     cterm_tagged_libraries: list[str] = field(default_factory=list)
     protein_lengths: dict[str, int] = field(default_factory=dict)
     maps: dict[str, str] = field(default_factory=dict)
@@ -391,6 +392,42 @@ class PipelineConfig:
                     out.add(int(r))
         return out
 
+    def excluded_replicate_reason_for(
+        self,
+        library: str,
+        assay: str = "",
+        condition: str = "",
+        cell_name: str = "",
+        rep: int | None = None,
+    ) -> str:
+        """Return human-readable exclusion rationale from config.exclude_replicate_reasons, if configured."""
+        if not self.exclude_replicate_reasons:
+            return ""
+        lookup = {str(k).strip().lower(): str(v).strip() for k, v in self.exclude_replicate_reasons.items() if str(v or "").strip()}
+        cands: list[str] = []
+        if rep is not None:
+            r = int(rep)
+            cands.extend([
+                f"{cell_name}:rep{r}".lower(),
+                f"{cell_name}:{r}".lower(),
+                f"{library}:{assay}:{condition}:rep{r}".lower(),
+                f"{library}:{assay}:rep{r}".lower(),
+                f"{library}:rep{r}".lower(),
+                f"rep{r}",
+                str(r),
+            ])
+        cands.extend([
+            cell_name.lower(),
+            f"{library}:{assay}:{condition}".lower(),
+            f"{library}:{assay}".lower(),
+            library.lower(),
+            "*",
+        ])
+        for c in cands:
+            if c and c in lookup:
+                return lookup[c]
+        return ""
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -439,6 +476,9 @@ def load_config(path: Path | None) -> PipelineConfig:
             str(k): int(v) for k, v in (raw.get("position_offset_min_pos") or {}).items()
         },
         exclude_replicates=_parse_exclude_replicates(raw.get("exclude_replicates")),
+        exclude_replicate_reasons={
+            str(k): str(v) for k, v in (raw.get("exclude_replicate_reasons") or {}).items() if v is not None
+        },
         cterm_tagged_libraries=[str(x) for x in (raw.get("cterm_tagged_libraries") or [])],
         protein_lengths={
             str(k): int(v) for k, v in (raw.get("protein_lengths") or {}).items()

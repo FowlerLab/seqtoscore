@@ -350,9 +350,15 @@ def _load_workspace_metrics(workspace: Path) -> dict[str, Any]:
                     f"outlier rep(s) {','.join(str(r) for r in flagged_outliers)}"
                 )
             if excluded_reps:
-                warnings.append(
-                    f"excluded rep(s) {','.join(str(r) for r in excluded_reps)}"
-                )
+                excl_reasons = s.get("excluded_replicate_reasons") or {}
+                excl_parts = []
+                for r in excluded_reps:
+                    rsn = str(excl_reasons.get(str(r)) or "").strip()
+                    if rsn and rsn != "Excluded via config.yaml exclude_replicates":
+                        excl_parts.append(f"rep {r} ({rsn[:60]})")
+                    else:
+                        excl_parts.append(f"rep {r}")
+                warnings.append(f"excluded {', '.join(excl_parts)}")
             if map_pct is not None and map_pct < 50.0:
                 warnings.append(f"low map rate ({map_pct:.1f}%)")
             if pr_vals and min(pr_vals) < 0.65:

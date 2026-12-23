@@ -715,6 +715,24 @@ def generate_cell_qc(
         for title, b64 in plots
     )
 
+    excluded_banner = ""
+    excl_reps_meta = cell_summary.get("excluded_replicates") or []
+    if excl_reps_meta:
+        excl_reasons_meta = cell_summary.get("excluded_replicate_reasons") or {}
+        items_html = []
+        for r in excl_reps_meta:
+            reason_txt = str(excl_reasons_meta.get(str(r)) or "Excluded via config.yaml exclude_replicates")
+            items_html.append(f"<li><strong>Rep {html.escape(str(r))}:</strong> {html.escape(reason_txt)}</li>")
+        excluded_banner = (
+            f"<div style='background:#fef2f2;border:1px solid #fca5a5;border-left:4px solid #dc2626;"
+            f"border-radius:6px;padding:12px 14px;margin:14px 0;color:#7f1d1d;'>"
+            f"<strong>Replicate(s) Excluded From Scoring:</strong>"
+            f"<ul style='margin:6px 0 6px 18px;padding:0;'>{''.join(items_html)}</ul>"
+            f"<div style='font-size:0.86rem;color:#991b1b;'>Raw barcode counts for excluded replicate(s) remain preserved "
+            f"in Stage 1 <code>counts/</code>; edit <code>exclude_replicates</code> in <code>config.yaml</code> and "
+            f"re-run <code>seqtoscore score</code> (~5s) to inspect or restore them.</div></div>"
+        )
+
     outlier_banner = ""
     if flagged_outlier_reps:
         reps_s = ", ".join(str(r) for r in flagged_outlier_reps)
@@ -724,8 +742,15 @@ def generate_cell_qc(
             f"<strong>Outlier Replicate Detected (Rep {html.escape(reps_s)}):</strong> "
             f"Mean pairwise Pearson r is markedly lower than the remaining replicates. "
             f"To produce a clean dataset of record, add <code>exclude_replicates: {{{html.escape(cell_name)}: [{html.escape(reps_s)}]}}"
-            f"</code> to <code>config.yaml</code> and re-run <code>seqtoscore score</code> (~5s from Stage 1 cache).</div>"
+            f"</code> (and optional <code>exclude_replicate_reasons</code>) to <code>config.yaml</code> and re-run <code>seqtoscore score</code> (~5s from Stage 1 cache).</div>"
         )
+
+    reps_card_val = (
+        f"{len(rep_ids)} <span style='font-size:0.8rem;font-weight:500;color:#b91c1c;'>"
+        f"(excl: {', '.join(str(r) for r in excl_reps_meta)})</span>"
+        if excl_reps_meta
+        else f"{len(rep_ids)}"
+    )
 
     doc = f"""<!doctype html>
 <html lang="en">
@@ -748,13 +773,14 @@ def generate_cell_qc(
 </head>
 <body>
   <h1>seqtoscore QC Report: {html.escape(cell_name)}</h1>
+  {excluded_banner}
   {outlier_banner}
   <div class="cards">
     <div class="card"><div class="k">Scored Variants</div><div class="v">{len(variant_df):,}</div></div>
     <div class="card"><div class="k">LUT Recovery</div><div class="v">{lut_pct_str}</div></div>
     <div class="card"><div class="k">Theoretical Missense</div><div class="v">{theo_pct_str}</div></div>
     <div class="card"><div class="k">Total Barcodes</div><div class="v">{len(barcode_df):,}</div></div>
-    <div class="card"><div class="k">Replicates</div><div class="v">{len(rep_ids)}</div></div>
+    <div class="card"><div class="k">Replicates</div><div class="v">{reps_card_val}</div></div>
     <div class="card"><div class="k">Standard Curve</div><div class="v">{'Applied' if std_meta.get('applied') else 'Not applied'}</div></div>
   </div>
   {upstream_html}

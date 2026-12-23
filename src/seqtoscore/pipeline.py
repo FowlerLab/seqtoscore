@@ -528,12 +528,20 @@ def score_cell(
         bdf_out.to_csv(fh, sep="\t", index=False)
 
     elapsed = time.perf_counter() - t0
+    excluded_rep_reasons = {
+        str(r): (
+            cfg.excluded_replicate_reason_for(library, assay, condition, cell_name, rep=r)
+            or "Excluded via config.yaml exclude_replicates"
+        )
+        for r in excluded_reps
+    }
     cell_meta = {
         "library": library,
         "assay": assay,
         "condition": condition,
         "rep_ids": rep_ids,
         "excluded_replicates": excluded_reps,
+        "excluded_replicate_reasons": excluded_rep_reasons,
         "dropped_incomplete_replicates": dropped_incomplete,
         "channels": channels,
         "min_count": cfg.filters.min_count,

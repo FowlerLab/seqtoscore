@@ -1973,6 +1973,80 @@ def test_missense_coverage_series_handles_non_1_based_tiles(tmp_path: Path):
     assert np.allclose(cov3, 1.0 / 19.0)
 
 
+def test_exclude_replicate_reasons_config_and_qc_report_banner(tmp_path: Path):
+    """Verify exclude_replicate_reasons round-trip and prominent excluded-rep banner in qc_report.html."""
+    from seqtoscore.config import PipelineConfig, load_config, save_config
+    from seqtoscore.qc import generate_cell_qc
+
+    cfg = PipelineConfig(
+        exclude_replicates={"EGFR_SB2__labelseq_abundance__HSP90i": [3]},
+        exclude_replicate_reasons={
+            "EGFR_SB2__labelseq_abundance__HSP90i:rep3": "Outlier rep (r=0.23 vs rep1-rep2 r=0.53; right-shifted Flag_3 depth)"
+        },
+    )
+    cfg_p = tmp_path / "config.yaml"
+    save_config(cfg, cfg_p)
+    loaded = load_config(cfg_p)
+    reason = loaded.excluded_replicate_reason_for(
+        "EGFR_SB2", "labelseq_abundance", "HSP90i", "EGFR_SB2__labelseq_abundance__HSP90i", rep=3
+    )
+    assert "Outlier rep" in reason
+
+    qc_dir = tmp_path / "qc"
+    vdf = pd.DataFrame([
+        {"variant": "A346V", "variant_category": "missense", "position": 346, "score_1": 0.9, "score_2": 0.95, "score_mean": 0.925, "total_barcodes": 10, "mean_quant_barcodes": 8.0},
+        {"variant": "A346=", "variant_category": "synonymous", "position": 346, "score_1": 1.0, "score_2": 1.02, "score_mean": 1.01, "total_barcodes": 12, "mean_quant_barcodes": 10.0},
+    ])
+    bdf = pd.DataFrame([{"barcode": "A" * 16, "variant": "A346V", "count_Flag_1": 50, "count_HT_1": 50}])
+    generate_cell_qc(
+        qc_dir,
+        cell_name="EGFR_SB2__labelseq_abundance__HSP90i",
+        library="EGFR_SB2",
+        variant_df=vdf,
+        excluded_df=pd.DataFrame(),
+        barcode_df=bdf,
+        sample_qcs=[],
+        rep_ids=[1, 2],
+        channels=["Flag", "HT"],
+        cell_summary={
+            "library": "EGFR_SB2",
+            "assay": "labelseq_abundance",
+            "condition": "HSP90i",
+            "rep_ids": [1, 2],
+            "excluded_replicates": [3],
+            "excluded_replicate_reasons": {"3": reason},
+        },
+        skip_plots=True,
+    )
+    # skip_plots returns before HTML; call with skip_plots=False to verify HTML banner
+    generate_cell_qc(
+        qc_dir,
+        cell_name="EGFR_SB2__labelseq_abundance__HSP90i",
+        library="EGFR_SB2",
+        variant_df=vdf,
+        excluded_df=pd.DataFrame(),
+        barcode_df=bdf,
+        sample_qcs=[],
+        rep_ids=[1, 2],
+        channels=["Flag", "HT"],
+        cell_summary={
+            "library": "EGFR_SB2",
+            "assay": "labelseq_abundance",
+            "condition": "HSP90i",
+            "rep_ids": [1, 2],
+            "excluded_replicates": [3],
+            "excluded_replicate_reasons": {"3": reason},
+        },
+        skip_plots=False,
+    )
+    html_txt = (qc_dir / "qc_report.html").read_text(encoding="utf-8")
+    assert "Replicate(s) Excluded From Scoring:" in html_txt
+    assert "Rep 3:" in html_txt
+    assert "Outlier rep" in html_txt
+    assert "(excl: 3)" in html_txt
+
+
+
 
 
 

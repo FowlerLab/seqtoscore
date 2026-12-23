@@ -241,6 +241,8 @@ def write_provenance(
                 "scorer": (s.get("scorer_metadata") or {}).get("scorer", ""),
                 "rep_ids": s.get("rep_ids", []),
                 "n_reps": len(s.get("rep_ids", [])),
+                "excluded_replicates": s.get("excluded_replicates", []),
+                "excluded_replicate_reasons": s.get("excluded_replicate_reasons", {}),
                 "dropped_incomplete_replicates": s.get("dropped_incomplete_replicates", []),
                 "n_variants_scored": s.get("n_variants_scored", 0),
                 "n_variants_excluded": s.get("n_variants_excluded", 0),
