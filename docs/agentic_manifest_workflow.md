@@ -18,21 +18,28 @@ Because wet-lab sample naming inevitably varies across people and runs, `seqtosc
     ├── SUBASSEMBLY/<run_id>/                  # Canonical home for subassembly_lite BC LUTs + qc/
     │   ├── configs/                           #   Probed & audited <library>_parameters.txt
     │   └── runs/<library>/<prefix>_clustering/#   clusters_transl_softfilter.csv.gz, clusters_transl_filtered.csv.gz, qc/
-    ├── LABELSEQ/<YYYYMMDD>_<owner>_<lib>_<assay>_<scope>/
-    │   ├── manifest.csv                       #   Generated & approved via agentic workflow
-    │   ├── config.yaml                        #   Probed extraction, experiment metadata & scoring params
-    │   ├── provenance.json                    #   Auto-emitted traceability record (raw_data/SUBASSEMBLY paths, digests, versions)
-    │   ├── counts/                            #   Stage 1 atomic per-FASTQ barcode count cache
-    │   ├── scores/<library>__<assay>__<cond>/ #   variant_scores.tsv, barcode_scores.tsv.gz, excluded_variants.tsv
-    │   │   └── qc/                            #   qc_report.html, summary.json, bc_lut_qc/
-    │   └── sge_jobs/                          #   Generated SGE array + hold_jid scripts & logs
-    ├── SORTSEQ/<YYYYMMDD>_<owner>_<lib>_<assay>_<scope>/
-    ├── GROWTH/<YYYYMMDD>_<owner>_<lib>_<assay>_<scope>/
-    └── LibraryBuild/<YYYYMMDD>_<owner>_barcode_qc_<scope>/
+    ├── LABELSEQ/<Library>_<assay_short>[_<scope>]/  # Unified living workspace per experimental unit
+    │   ├── manifest.csv                             #   Living master manifest (-> raw_data/illumina/<run>/demux/)
+    │   ├── config.yaml                              #   Probed extraction, experiment metadata & scoring params
+    │   ├── provenance.json                          #   Auto-emitted traceability across ALL linked raw_data runs
+    │   ├── counts/                                  #   Shared Stage 1 atomic per-FASTQ barcode count cache
+    │   ├── scores/<Library>__<assay>__<Condition>/  #   Latest merged variant_scores.tsv, barcode_scores.tsv.gz, qc/
+    │   └── runs/<YYYYMMDD>_<run_id>/                #   Dated audit record per sequencing addition (source_gsheet, manifest_snapshot, sge_jobs/)
+    ├── SORTSEQ/<Library>_sortseq[_<scope>]/
+    ├── GROWTH/<Library>_growth[_<scope>]/
+    ├── LibraryBuild/<YYYYMMDD>_<owner>_<Library>_barcode_qc/
+    └── ASSEMBLED_DATASETS/<GENE>/<dataset_id>/      # Tier 3 immutable versioned releases (+ latest_<track>)
 ```
 
-### Experiment Directory Naming & Status Convention
-- **Directory name:** `<YYYYMMDD>_<owner>_<library>_<assay_short>_<scope>` (e.g., `20261118_sbg_RET_SB1_abundance_HSP90i`, `20261118_dfowler_F8_MAVE1_sortseq_antiA2`).
+### Unified Tier-1B Workspace & Canonical Naming Convention
+- **Workspace directory name:** `<Library>_<assay_short>` (e.g., `LABELSEQ/EGFR_SB1_abundance`, `LABELSEQ/EGFR_SB2_abundance`, `LABELSEQ/EGFR_SB1-SB2_activity`, `SORTSEQ/F8_MAVE2_sortseq`). Append `_<scope>` only for a genuinely distinct experimental series (e.g., different cell line or construct tag). Keep `owner` in `config.yaml`/`provenance.json` rather than in the folder name so multiple lab members can add conditions, repeats, or deeper re-sequencing to the same workspace while reusing Stage 1 `counts/`.
+- **Dated per-run audit subdirs (`runs/<YYYYMMDD>_<run_id>/`):** Whenever a new Illumina run is added to a workspace, archive its exported sample sheet, manifest snapshot, and SGE scripts inside `runs/<YYYYMMDD>_<run_id>/` (no `provenance.json` inside `runs/`, so `experiments.tsv` shows one clean active row per `(Library, Assay, Condition)`).
+- **Canonical naming across all 4 tiers:**
+  - `Gene`: Official HGNC uppercase (`EGFR`, `RET`, `ETV6`, `SUFU`, `F8`, `GRIN2A`).
+  - `Library`: `<GENE>_<TILE>` or `<GENE>` for single-tile ORFs (`EGFR_SB1`, `EGFR_SB2`, `F8_MAVE2`, `ETV6`; pooled tubes: `EGFR_SB1+EGFR_SB2`) — **no** PacBio `bc####_` prefix or `_abu`/`_act` suffix.
+  - `Condition`: Standardize unperturbed baseline to **`Untreated`** (avoid `untreated`, `No_treatment`, `Norm`), vehicle controls to **`DMSO`** / `EtOH` / `Water`, and perturbations consistently (`HSP90i`, `SerumStarve`, `anti-A2`, `0728Blocker`, or `Drug_100nM`).
+  - `Channel` / `Bin`: `Flag`, `Halo` (alias `HT`); `pEM1`, `E40`; `Strep`, `Flag`; `Q1`–`Q4`; `T0`..`Tn`.
+- **Interoperability with `ASSEMBLED_DATASETS/`:** Tier 1B workspaces are living per-tile Datasets of Record; Tier 3 `dms-analysis publish` creates immutable versioned releases (`<YYYYMMDD>_<track>_vN` + `latest_<track>`) and checks upstream `variant_scores.tsv` SHA-256 digests so updating a living Tier 1B workspace automatically flags downstream snapshots as `stale` without path changes. Pooled-tube workspaces (`EGFR_SB1-SB2_activity/`) still emit separate per-tile score cells and can mix pooled + solo FASTQs seamlessly via `_expand_cells()`.
 - **Status (`experiment.status` in `config.yaml`):** defaults to `active`; promote publication-ready analyses to `canonical`, mark replaced runs `superseded`, and tag scratch runs `test`.
 - **Multi-user safety:** Each user writes `provenance.json` only inside their own experiment folder. `seqtoscore catalog pipeline_outputs/` reads all `provenance.json` files read-only and swaps `experiments.tsv` and `experiments.html` atomically via `.tmp.<user>.<pid>` (`0o664`) → `os.replace()`.
 
@@ -42,14 +49,14 @@ Because wet-lab sample naming inevitably varies across people and runs, `seqtosc
 
 Do **not** copy-paste rows from Google Sheets into chat; just give the agent the relevant `raw_data/` run path(s) and a short plain-language description. The agent reads the sample sheets directly.
 
-### 1. Start a new LABEL-seq experiment
-> *"Build a LABEL-seq experiment at `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` for RET SB1 abundance (untreated + HSP90i) using Illumina runs `raw_data/illumina/261118` and `raw_data/illumina/261217`, the PacBio BC LUT in `pipeline_outputs/SUBASSEMBLY/260910`, and `reference_data/labelseq/standards_v1.csv`. Draft the manifest and ask me to confirm anything ambiguous before running."*
+### 1. Start a new LABEL-seq workspace
+> *"Build a LABEL-seq workspace at `pipeline_outputs/LABELSEQ/EGFR_SB2_abundance` for `EGFR_SB2` abundance (`Untreated`, `DMSO`, `HSP90i`) using Illumina run `raw_data/illumina/261222_VH02694_7_222J55CNX` and the PacBio BC LUT in `pipeline_outputs/SUBASSEMBLY/`. Draft the manifest and ask me to confirm anything ambiguous before running."*
 
-### 2. Add new sequencing data to an existing experiment
-> *"Add new sequencing data from `raw_data/illumina/261222` to `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance`. The RET SB1 DMSO tubes were sequenced deeper so sum them with existing replicates, then re-run counting (cached) and re-score."*
+### 2. Add new sequencing data to an existing workspace
+> *"Add new sequencing data from `raw_data/illumina/261222_VH02694_7_222J55CNX` to `pipeline_outputs/LABELSEQ/EGFR_SB1_abundance`. Archive the run under `runs/`, count only the new FASTQs (reusing cached counts), and re-score."*
 
-### 3. Re-run an existing experiment with a new PacBio BC LUT
-> *"Update `pipeline_outputs/LABELSEQ/2026_RET_SB1_abundance` to use the new BC LUT from `pipeline_outputs/SUBASSEMBLY/261220` and re-run on SGE."*
+### 3. Re-run an existing workspace with a new PacBio BC LUT
+> *"Update `pipeline_outputs/LABELSEQ/EGFR_SB1_abundance` to use the new BC LUT from `pipeline_outputs/SUBASSEMBLY/261220` and re-run on SGE."*
 
 *(Because `seqtoscore`'s Stage 1 count cache hashes the BC LUT fingerprint, switching maps automatically triggers a clean recount and fresh scoring with zero stale-cache risk.)*
 
@@ -66,11 +73,11 @@ When asked to create or update an experiment manifest, the agent follows these 7
    Also locate candidate `subassembly_lite` BC LUT(s) (`clusters_transl_softfilter.csv.gz` or `clusters_transl_filtered.csv.gz`) in `pipeline_outputs/SUBASSEMBLY/<run>/` (with fallback to legacy LUTs in `raw_data/pacbio/<run>/`) and versioned `standards.csv` files in `reference_data/`.
 2. **Parse & match:** Extract candidate rows using `pipeline_notes` (if present), `_reseq_<DATE>` / `_repeat_<DATE>` tags in `Sample_ID` (which map automatically to `merge_mode=sum` vs. `separate_rep` without corrupting replicate numbers), and sample-name heuristics, pairing every row to its exact R1/R2 FASTQ paths. Ignore unrelated projects and PhiX on the same flowcell.
 3. **Present a concise draft table + targeted interview questions ONLY for genuine ambiguities:**
-   - Missing or mismatched channels/replicates (e.g., `Halo_3` absent on `261118` — exclude the unpaired `Flag_3` from paired-channel manifests; as a safety net, Stage 2 also drops incomplete replicates with a warning).
-   - Multi-run combining: confirm `merge_mode=sum` (re-sequenced same tubes deeper) vs. `separate_rep` (independent repeat).
-   - Condition label normalization (e.g., `HSp90` → `HSP90i`, `untreated` → `No_treatment` vs. `DMSO`).
-   - Library/construct flags: C-terminal MCP tag (`cterm_tagged_libraries`, which excludes truncating variants on abundance/interaction), `standards.csv` version, and whether to skip standard curve (e.g., BRAF activity).
-   - Pooled sub-libraries (`library="libA;libB"` or `"*"`).
+   - **Paired vs. unpaired channels (context-dependent — always ask):** When an orphan/unpaired channel is present (e.g., `Halo_1` without `Flag_1`), ask whether the experiment uses **paired lysate pull-downs** (omit/drop the orphan replicate — do not pool across reps) vs. a **shared-denominator / unpaired design** (reuse or pool across reps). As a safety net, Stage 2 never silently scores incomplete replicates and logs `dropped_incomplete_replicates`.
+   - **Multi-run combining:** Confirm `merge_mode=sum` (re-sequenced same tubes deeper) vs. `separate_rep` (independent repeat).
+   - **Canonical naming normalization:** Prompt the user to standardize `Library` (`<GENE>_<TILE>` without `bc####_` / `_abu` / `_act`) and `Condition` (**`Untreated`** for unperturbed baseline, **`DMSO`** for vehicle, `HSP90i`, `SerumStarve`, etc.) before writing `manifest.csv`.
+   - **Library/construct flags:** C-terminal MCP tag (`cterm_tagged_libraries`, which excludes truncating variants on abundance/interaction), `standards.csv` version, and whether to skip standard curve (e.g., BRAF activity).
+   - **Pooled sub-libraries (`library="libA;libB"` or `"*"`):** Note that pooled-tube FASTQs and single-tile FASTQs can coexist in the same workspace (`_expand_cells()` routes each row independently) and always produce identical-schema per-tile score cells for `dms_basic_analysis`.
 4. **Write `manifest.csv` & run `probe`:** Write `<expt>/manifest.csv`, run `seqtoscore probe` on representative FASTQ pair(s) against the chosen BC LUT(s) + `standards.csv`, verify hit rate, orientation (`fwd`/`revcomp`), and R1/R2 overlap, and write `<expt>/config.yaml`.
 5. **Pre-Launch Confirmation Gate (Required):** Before submitting any SGE jobs or running full counting/scoring, show the user a clear summary table of **every final analysis to be launched** (output directory, BC LUTs, channels/conditions/replicates, score definition/formula, key flags) and **offer to show the completed `manifest.csv` and `config.yaml` files**. Wait for explicit user confirmation before launching.
 6. **Execute via SGE (or local/compute node):** Submit `seqtoscore sge-script` (`01_count_array.sge` + `-hold_jid` `02_score.sge`) or run on an allocated `qlogin` compute node—never run heavy counting on a login node.

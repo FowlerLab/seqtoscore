@@ -6,11 +6,13 @@ This guide is the **cheat sheet for wet-lab staff** filling out Illumina (and Pa
 
 ## Quick-Start Rules for Wet-Lab Staff
 
-### Rule 1: Clean `Sample_ID` Naming
+### Rule 1: Clean Canonical `Sample_ID`, `Library`, and `Condition` Naming
 - **Avoid spaces or slashes** (use `_` or `-` so `bcl2fastq` / `bcl-convert` emits clean FASTQ filenames).
-- Include the **library, condition, channel/bin, and replicate**:
-  - Good: `EGFR_SB1_HSP90i_Flag_1`, `RET_SB2_DMSO_Halo_2`, `F8_MAVE2_anti-A2_Q1_Rep1`
-  - Avoid: `Sample 1`, `EGFR Flag rep 1 (new)`
+- **Canonical `Library`:** `<GENE>_<TILE>` (or `<GENE>` for single-tile full-ORF libraries), HGNC uppercase gene, **no** PacBio `bc####_` prefix or `_abu`/`_act` suffix (`EGFR_SB1`, `EGFR_SB2`, `F8_MAVE2`, `ETV6`; pooled in one tube: `EGFR_SB1+EGFR_SB2`).
+- **Canonical `Condition`:** Standardize unperturbed baseline to **`Untreated`** (avoid `untreated`, `No_treatment`, `Norm`), vehicle controls to **`DMSO`** / `EtOH` / `Water`, and perturbations cleanly (`HSP90i`, `SerumStarve`, `anti-A2`, `0728Blocker`, or `Drug_100nM`).
+- **Canonical `Sample_ID`:** `<Library>_<Condition>_<ChannelOrBin>_<Rep>`:
+  - Good: `EGFR_SB1_HSP90i_Flag_1`, `EGFR_SB2_Untreated_Halo_2`, `F8_MAVE2_anti-A2_Q1_1`
+  - Avoid: `Sample 1`, `EGFR Flag rep 1 (new)`, `bc2060_EGFR_SB2_abu`
 
 ### Rule 2: Encoding Resequencing (`_reseq_<YYYYMMDD>`) vs. Repeats
 - **Deeper re-sequencing of the exact same tubes** (`merge_mode=sum` — raw reads summed with the earlier run before count filtering):
@@ -42,10 +44,10 @@ Add a single **`pipeline_notes`** column to the sample sheet (`bcl2fastq` v2.20 
 | Key | Required? | Examples / Allowed Values | Notes |
 | :--- | :---: | :--- | :--- |
 | `pipeline` | yes | `labelseq` | Identifies row for `seqtoscore`. |
-| `library` | yes | `RET_SB1`, `ARAF_nterm`, `EGFR_SB1+EGFR_SB2` | Matches the PacBio BC LUT library name (use `+` for pooled sub-libraries in one FASTQ). |
-| `assay` | yes | `labelseq_abundance`, `labelseq_activity`, `labelseq_interaction`, or custom | Determines default channel pair (`Flag/HT`, `pEM1/E40`, `Strep/Flag`). |
-| `condition` | recommended | `No_treatment`, `DMSO`, `HSP90i`, `SerumStarve`, `CIAR`, `LZTR1ko`, `untreated` | Defaults to `No_treatment` if omitted. |
-| `channel` | yes | `Flag`, `Halo`/`HT`, `pEM1`, `E40`, `Strep` | Numerator or denominator channel. |
+| `library` | yes | `EGFR_SB1`, `RET_SB1`, `ARAF_nterm`, `EGFR_SB1+EGFR_SB2` | Canonical `<GENE>_<TILE>` (or `<GENE>`) without PacBio `bc####_` prefix or `_abu`/`_act` suffix (use `+` for pooled sub-libraries in one FASTQ). |
+| `assay` | yes | `labelseq_abundance`, `labelseq_activity`, `labelseq_interaction`, or custom | Determines default channel pair (`Flag/Halo`, `pEM1/E40`, `Strep/Flag`). |
+| `condition` | recommended | `Untreated`, `DMSO`, `HSP90i`, `SerumStarve`, `CIAR`, `LZTR1_KO` | Canonical unperturbed baseline is `Untreated` (keep `DMSO` distinct as vehicle control). |
+| `channel` | yes | `Flag`, `Halo` *(alias `HT`)*, `pEM1`, `E40`, `Strep` | Numerator or denominator channel. |
 | `rep` | yes | `1`, `2`, `3`, ... | Biological/technical replicate index. |
 | `lut` | optional | `SUBASSEMBLY/260910` | Hints which `pipeline_outputs/SUBASSEMBLY/<run>/` BC LUT to use (legacy `raw_data/pacbio/<run>/` also supported). |
 | `standards` | optional | `20261217_F8_standards.csv`, `none` | Versioned CSV in `reference_data/`. |
