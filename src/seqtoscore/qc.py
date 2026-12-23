@@ -91,29 +91,29 @@ def compute_variant_recovery(
     eff_len = protein_length
     min_pos_obs: int | None = None
     max_pos_obs: int | None = None
-    if eff_len is None:
-        pos_sources = [non_ctrl_scored]
-        if lut_variants_df is not None and len(lut_variants_df):
-            pos_sources.append(lut_variants_df)
-        mins: list[int] = []
-        maxs: list[int] = []
-        for src_df in pos_sources:
-            if "position" in src_df.columns and "variant_category" in src_df.columns:
-                sub = src_df[src_df["variant_category"].isin(["missense", "synonymous", "nonsense"])]
-                p = pd.to_numeric(sub["position"], errors="coerce").dropna()
-                if len(p):
-                    mins.append(int(p.min()))
-                    maxs.append(int(p.max()))
-        if maxs:
-            min_pos_obs = min(mins)
-            max_pos_obs = max(maxs)
-            # For tiled sub-libraries starting well past residue 1 (e.g. RET_SB2 335..664, F8_MAVE2 1052..1255),
-            # compute theoretical missense denominator across the assayed tile span rather than 1..max_pos.
-            if min_pos_obs > 15 and max_pos_obs >= min_pos_obs:
-                eff_len = max_pos_obs - min_pos_obs + 1
-            else:
-                eff_len = max_pos_obs
-            inferred = True
+    pos_sources = [non_ctrl_scored]
+    if lut_variants_df is not None and len(lut_variants_df):
+        pos_sources.append(lut_variants_df)
+    mins: list[int] = []
+    maxs: list[int] = []
+    for src_df in pos_sources:
+        if "position" in src_df.columns and "variant_category" in src_df.columns:
+            sub = src_df[src_df["variant_category"].isin(["missense", "synonymous", "nonsense"])]
+            p = pd.to_numeric(sub["position"], errors="coerce").dropna()
+            if len(p):
+                mins.append(int(p.min()))
+                maxs.append(int(p.max()))
+    if maxs:
+        min_pos_obs = min(mins)
+        max_pos_obs = max(maxs)
+    if eff_len is None and maxs and min_pos_obs is not None and max_pos_obs is not None:
+        # For tiled sub-libraries starting well past residue 1 (e.g. RET_SB2 335..664, F8_MAVE2 1052..1255),
+        # compute theoretical missense denominator across the assayed tile span rather than 1..max_pos.
+        if min_pos_obs > 15 and max_pos_obs >= min_pos_obs:
+            eff_len = max_pos_obs - min_pos_obs + 1
+        else:
+            eff_len = max_pos_obs
+        inferred = True
 
     if eff_len is not None and eff_len > 0:
         n_miss = int(scored_by_cat.get("missense", 0))
@@ -146,6 +146,45 @@ def compute_variant_recovery(
         }
 
     return rec
+
+
+def _missense_coverage_series(
+    variant_df: pd.DataFrame,
+    theo: dict[str, Any],
+) -> tuple[np.ndarray, np.ndarray, int, int]:
+    """Return (xs, coverage_fraction, start_pos, end_pos) across the assayed residue window."""
+    prot_l = max(1, int(theo["protein_length"]))
+    if "variant_category" in variant_df.columns and "position" in variant_df.columns:
+        miss = variant_df[variant_df["variant_category"] == "missense"]
+        pos_cnt = (
+            pd.to_numeric(miss["position"], errors="coerce")
+            .dropna()
+            .astype(int)
+            .value_counts()
+        )
+    else:
+        pos_cnt = pd.Series(dtype=int)
+
+    min_obs = theo.get("assayed_min_pos")
+    max_obs = theo.get("assayed_max_pos")
+    if (
+        theo.get("length_source") == "inferred_tile_span"
+        and min_obs is not None
+        and max_obs is not None
+        and int(max_obs) >= int(min_obs)
+    ):
+        start_pos = int(min_obs)
+        end_pos = int(max_obs)
+    elif len(pos_cnt) and int(pos_cnt.index.min()) > 15 and int(pos_cnt.index.max()) > prot_l:
+        start_pos = int(pos_cnt.index.min())
+        end_pos = max(int(pos_cnt.index.max()), start_pos + prot_l - 1)
+    else:
+        start_pos = 1
+        end_pos = prot_l
+
+    xs = np.arange(start_pos, end_pos + 1, dtype=int)
+    cov = np.array([pos_cnt.get(int(p), 0) / 19.0 for p in xs], dtype=float)
+    return xs, cov, start_pos, end_pos
 
 
 def bundle_upstream_qc(
@@ -473,23 +512,18 @@ def generate_cell_qc(
         if theo:
             ax = axes[0, pi]
             prot_l = theo["protein_length"]
-            miss = variant_df[variant_df["variant_category"] == "missense"]
-            pos_cnt = (
-                pd.to_numeric(miss["position"], errors="coerce")
-                .dropna()
-                .astype(int)
-                .value_counts()
-            )
-            cov = np.array([pos_cnt.get(p, 0) / 19.0 for p in range(1, prot_l + 1)], dtype=float)
-            xs = np.arange(1, prot_l + 1)
+            xs, cov, start_pos, end_pos = _missense_coverage_series(variant_df, theo)
             ax.fill_between(xs, 100.0 * cov, color="#38a169", alpha=0.55)
             ax.plot(xs, 100.0 * cov, color="#276749", lw=0.8)
+            if end_pos > start_pos:
+                ax.set_xlim(start_pos, end_pos)
             ax.set_ylim(0, 105)
             ax.set_xlabel("Residue position")
             ax.set_ylabel("% of 19 missense scored")
+            span_txt = f"pos {start_pos}–{end_pos}, L={prot_l}" if start_pos > 1 else f"L={prot_l}"
             ax.set_title(
                 f"Theoretical Missense Coverage: {100 * theo['fraction_of_theoretical']:.1f}% "
-                f"({theo['scored_missense']:,}/{theo['possible_missense_19xL']:,}, L={prot_l})"
+                f"({theo['scored_missense']:,}/{theo['possible_missense_19xL']:,}, {span_txt})"
             )
         fig.tight_layout()
         plots.append(("Fraction of Variants Recovered", _fig_to_b64(fig)))

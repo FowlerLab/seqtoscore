@@ -1935,6 +1935,45 @@ def test_import_pooling_sheet_split_template_bclconvert_and_footer_skip(tmp_path
     assert rows_leg[0]["condition"] == "BlockerA"
 
 
+def test_missense_coverage_series_handles_non_1_based_tiles(tmp_path: Path):
+    """Ensure Theoretical Missense Coverage plots across assayed tile coordinates (e.g. EGFR_SB2 345..670), not 1..L."""
+    from seqtoscore.qc import _missense_coverage_series, compute_variant_recovery
+
+    # 1. Non-1-based tile (positions 345..364, 2 missense per position) with inferred_tile_span
+    tile_rows = []
+    for p in range(345, 365):
+        tile_rows.append({"variant": f"A{p}V", "variant_category": "missense", "position": p})
+        tile_rows.append({"variant": f"A{p}G", "variant_category": "missense", "position": p})
+    tile_df = pd.DataFrame(tile_rows)
+    rec = compute_variant_recovery(tile_df, None)
+    theo = rec["theoretical_missense"]
+    assert theo["length_source"] == "inferred_tile_span"
+    assert theo["assayed_min_pos"] == 345 and theo["assayed_max_pos"] == 364
+
+    xs, cov, start_pos, end_pos = _missense_coverage_series(tile_df, theo)
+    assert (start_pos, end_pos) == (345, 364)
+    assert len(xs) == 20 and int(xs[0]) == 345 and int(xs[-1]) == 364
+    assert np.allclose(cov, 2.0 / 19.0)
+
+    # 2. Non-1-based tile when protein_length is explicitly configured to tile length (20)
+    rec_cfg = compute_variant_recovery(tile_df, None, protein_length=20)
+    theo_cfg = rec_cfg["theoretical_missense"]
+    assert theo_cfg["assayed_min_pos"] == 345 and theo_cfg["assayed_max_pos"] == 364
+    xs2, cov2, s2, e2 = _missense_coverage_series(tile_df, theo_cfg)
+    assert (s2, e2) == (345, 364)
+    assert np.allclose(cov2, 2.0 / 19.0)
+
+    # 3. Standard 1-based library (positions 1..20) still plots 1..20
+    nterm_df = pd.DataFrame(
+        [{"variant": f"A{p}V", "variant_category": "missense", "position": p} for p in range(1, 21)]
+    )
+    rec_n = compute_variant_recovery(nterm_df, None)
+    xs3, cov3, s3, e3 = _missense_coverage_series(nterm_df, rec_n["theoretical_missense"])
+    assert (s3, e3) == (1, 20)
+    assert np.allclose(cov3, 1.0 / 19.0)
+
+
+
 
 
 
